@@ -15,6 +15,11 @@ export interface TelemetryStats {
   provider?: string;
   execution_device?: string;
   cpu_fallback_used?: boolean;
+  context_tokens?: number;
+  compressed_turns?: number;
+  response_style?: string;
+  thinking_level?: string;
+  fast_path?: boolean;
 }
 
 export interface ChatToolCall {
@@ -36,12 +41,20 @@ export interface ChatMessage {
 
 export interface ModelItem {
   id: string;
+  display_name?: string;
   owned_by: string;
   engine: string;
   parameter_count_b?: number;
   context_length?: number;
   supports_tools?: boolean;
   supports_vision?: boolean;
+  supports_reasoning_effort?: boolean;
+  reasoning_efforts?: string[];
+  legacy?: boolean;
+  recommended_roles?: string[];
+  status_note?: string;
+  availability_status?: string;
+  has_credential?: boolean;
   ram_required_gb?: number;
   offline_capable?: boolean;
   installed_local?: boolean;
@@ -55,6 +68,13 @@ export interface RuntimeStatus {
   auto_fallback_local?: boolean;
   default_model?: string;
   fallback_model?: string;
+  routing_mode?: "auto" | "manual";
+  short_response_mode?: boolean;
+  response_style?: "brief" | "normal" | "detailed";
+  fast_response_mode?: boolean;
+  context_max_tokens?: number;
+  reasoning_effort?: string;
+  provider_priority?: string[];
   cloud_consent?: {
     history: boolean;
     documents: boolean;
@@ -62,6 +82,8 @@ export interface RuntimeStatus {
   };
   enabled_providers?: Record<string, boolean>;
   task_routes?: Record<string, string>;
+  route_fallbacks?: Record<string, string[]>;
+  route_reasoning?: Record<string, string>;
   per_agent_models?: Record<string, string>;
 }
 
@@ -74,6 +96,17 @@ export interface ProviderInfo {
   offline_blocked: boolean;
   auth_method: string;
   auth_note: string;
+  priority?: number;
+  connection_status?: string;
+  connection_label?: string;
+  last_success_at?: string | null;
+  last_success_model?: string | null;
+  last_error?: string | null;
+  last_error_at?: string | null;
+  last_error_type?: string | null;
+  verified_models?: string[];
+  discovered_models?: string[];
+  failed_models?: Record<string, string>;
   usage?: { calls: number; tokens: number; cost_usd: number; models?: string[] };
 }
 
@@ -827,5 +860,72 @@ export interface DiagnosticsReport {
     manual_only: boolean;
   }>;
   recent_restarts: Array<Record<string, unknown>>;
+  performance?: Record<string, number>;
+  project_cache?: Record<string, number>;
   checks: Record<string, Record<string, unknown>>;
+}
+
+export interface SpecialistAgentItem {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  role: string;
+  instructions: string;
+  preferred_provider: string;
+  preferred_model: string;
+  default_provider: string;
+  default_model: string;
+  fallback_models: string[];
+  task_route: string;
+  is_overridden: boolean;
+  allowed_tools: string[];
+  permissions: Record<string, unknown>;
+  reasoning_effort: string;
+  error_handling: string;
+  execution_status: string;
+  task_history: Array<{
+    goal: string;
+    status: string;
+    model_used: string;
+    provider_used: string;
+    duration_ms: number;
+    error: string;
+    timestamp: string;
+  }>;
+  last_error: string;
+}
+
+export interface CollaborationRun {
+  run_id: string;
+  status: string;
+  goal: string;
+  workflow: string;
+  cache_hit: boolean;
+  stages_executed?: number;
+  handoffs: Array<{
+    agent_id: string;
+    agent_name: string;
+    stage_role: string;
+    content: string;
+    model_used: string;
+    provider_used: string;
+    tokens: number;
+    duration_ms: number;
+    ttft_ms: number;
+    fallback_used: boolean;
+    status: string;
+  }>;
+  final_output: string;
+  metrics: {
+    duration_ms: number;
+    ttft_ms: number;
+    model_calls: number;
+    agent_calls: number;
+    tokens_consumed: number;
+    cache_hits?: number;
+    api_failures?: number;
+    providers_used?: string[];
+    models_used?: string[];
+  };
 }

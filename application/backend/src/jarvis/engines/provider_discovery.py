@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -10,65 +12,204 @@ from jarvis.core.credentials import CLOUD_KEY_ENV_MAP, CredentialStore
 from jarvis.core.registry import ModelRegistry
 from jarvis.core.types import ModelSpec
 from jarvis.engines.base import EngineConnectionError, MissingCredentialError
-from jarvis.engines.catalog import get_engine_instance
-from jarvis.engines.cloud import CLOUD_PROVIDER_BASE_URLS, resolve_cloud_provider
+from jarvis.engines.catalog import (
+    SUPPORTED_CLOUD_PROVIDERS,
+    SUPPORTED_PROVIDERS,
+    get_engine_instance,
+)
+from jarvis.engines.cloud import CLOUD_PROVIDER_BASE_URLS, classify_cloud_error, resolve_cloud_provider
 
 PROVIDER_METADATA: dict[str, dict[str, Any]] = {
-    "ollama": {
-        "name": "Ollama (Local Default)",
-        "auth_method": "local_daemon",
-        "auth_note": "Runs locally with zero internet access or API keys required.",
-        "local_only": True,
-    },
     "google": {
-        "name": "Google Gemini (Official API)",
+        "name": "Google Gemini",
         "auth_method": "official_api_key",
         "auth_note": (
-            "Requires an official Google Gemini API key (GEMINI_API_KEY). "
-            "A consumer Gemini web subscription does not include Gemini API access."
+            "Preferred primary cloud provider. Requires an official GEMINI_API_KEY; "
+            "consumer Gemini subscriptions do not automatically grant Gemini API quota."
         ),
         "local_only": False,
-    },
-    "anthropic": {
-        "name": "Anthropic Claude (Optional)",
-        "auth_method": "official_api_key",
-        "auth_note": (
-            "Optional future provider. Requires an Anthropic API key (ANTHROPIC_API_KEY); "
-            "disabled unless configured and enabled."
-        ),
-        "local_only": False,
+        "priority": 1,
     },
     "openai": {
         "name": "OpenAI",
         "auth_method": "official_api_key",
-        "auth_note": "Requires an official OpenAI API key (OPENAI_API_KEY).",
+        "auth_note": (
+            "Independent cloud provider. Requires an official OPENAI_API_KEY and active API billing credits."
+        ),
         "local_only": False,
+        "priority": 2,
     },
-    "openrouter": {
-        "name": "OpenRouter",
+    "anthropic": {
+        "name": "Anthropic Claude",
         "auth_method": "official_api_key",
-        "auth_note": "Compatible cloud router requiring an OPENROUTER_API_KEY.",
+        "auth_note": (
+            "Optional future provider. Requires an official ANTHROPIC_API_KEY; "
+            "consumer Claude subscriptions do not grant API access. Disabled until configured and tested."
+        ),
         "local_only": False,
+        "priority": 3,
     },
-    "deepseek": {
-        "name": "DeepSeek",
-        "auth_method": "official_api_key",
-        "auth_note": "Requires a DEEPSEEK_API_KEY.",
-        "local_only": False,
-    },
-    "minimax": {
-        "name": "MiniMax",
-        "auth_method": "official_api_key",
-        "auth_note": "Requires a MINIMAX_API_KEY.",
-        "local_only": False,
-    },
-    "nim": {
-        "name": "NVIDIA NIM",
-        "auth_method": "official_api_key",
-        "auth_note": "Requires a NIM_API_KEY.",
-        "local_only": False,
+    "ollama": {
+        "name": "Ollama (Local)",
+        "auth_method": "local_daemon",
+        "auth_note": "Runs locally on this Windows computer with zero internet access or API keys required.",
+        "local_only": True,
+        "priority": 4,
     },
 }
+
+
+class ProviderHealthTracker:
+    """Thread-safe tracker of honest provider/model test status, last success & errors."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._providers: dict[str, dict[str, Any]] = {}
+
+    def _bucket(self, provider: str) -> dict[str, Any]:
+        return self._providers.setdefault(
+            provider.lower(),
+            {
+                "last_success_at": None,
+                "last_success_model": None,
+                "last_error": None,
+                "last_error_at": None,
+                "last_error_type": None,
+                "last_connection_ok": None,
+                "last_checked_at": None,
+                "verified_models": set(),
+                "discovered_models": set(),
+                "failed_models": {},
+            },
+        )
+
+    def record_success(self, provider: str, model_id: str | None = None) -> None:
+        now = datetime.now(UTC).isoformat()
+        with self._lock:
+            b = self._bucket(provider)
+            b["last_success_at"] = now
+            b["last_connection_ok"] = True
+            b["last_checked_at"] = now
+            b["last_error_type"] = None
+            if model_id:
+                b["last_success_model"] = model_id
+                b["verified_models"].add(model_id)
+                b["failed_models"].pop(model_id, None)
+
+    def record_failure(
+        self,
+        provider: str,
+        model_id: str | None,
+        error_msg: str,
+        *,
+        status_code: int = 0,
+        error_type: str = "error",
+    ) -> None:
+        now = datetime.now(UTC).isoformat()
+        with self._lock:
+            b = self._bucket(provider)
+            b["last_error"] = str(error_msg)[:400]
+            b["last_error_at"] = now
+            b["last_error_type"] = error_type
+            b["last_checked_at"] = now
+            if status_code in {401, 403}:
+                b["last_connection_ok"] = False
+            if model_id:
+                b["failed_models"][model_id] = error_type
+                b["verified_models"].discard(model_id)
+
+    def record_discovery(self, provider: str, model_ids: list[str], *, ok: bool = True) -> None:
+        now = datetime.now(UTC).isoformat()
+        with self._lock:
+            b = self._bucket(provider)
+            b["last_checked_at"] = now
+            b["last_connection_ok"] = ok
+            b["discovered_models"].update(model_ids)
+            if ok:
+                b["last_error_type"] = None
+
+    def snapshot(
+        self,
+        provider: str,
+        *,
+        has_credential: bool,
+        enabled: bool,
+        offline_only: bool,
+    ) -> dict[str, Any]:
+        pid = provider.lower()
+        with self._lock:
+            b = self._bucket(pid)
+            err_type = b["last_error_type"]
+            if pid == "ollama":
+                if b["last_connection_ok"] is True or b["discovered_models"]:
+                    conn_state = "ready"
+                    conn_label = "Ready (Local)"
+                elif b["last_connection_ok"] is False:
+                    conn_state = "unavailable"
+                    conn_label = "Ollama Stopped"
+                else:
+                    conn_state = "offline_ready"
+                    conn_label = "Local Default"
+            elif not has_credential:
+                conn_state = "not_configured"
+                conn_label = "Not configured — API credentials required"
+            elif not enabled:
+                conn_state = "disabled"
+                conn_label = "Disabled"
+            elif offline_only:
+                conn_state = "blocked_offline"
+                conn_label = "Blocked in Offline Mode"
+            elif err_type == "quota_exceeded":
+                conn_state = "quota_exceeded"
+                conn_label = "Quota / Billing Exhausted"
+            elif err_type == "auth_error":
+                conn_state = "auth_error"
+                conn_label = "Authentication Failed"
+            elif b["verified_models"] or b["last_connection_ok"] is True:
+                conn_state = "ready"
+                conn_label = "Ready"
+            else:
+                conn_state = "credentials_saved"
+                conn_label = "Configured (Run Connection Test)"
+
+            return {
+                "connection_status": conn_state,
+                "connection_label": conn_label,
+                "last_success_at": b["last_success_at"],
+                "last_success_model": b["last_success_model"],
+                "last_error": b["last_error"],
+                "last_error_at": b["last_error_at"],
+                "last_error_type": err_type,
+                "last_checked_at": b["last_checked_at"],
+                "verified_models": sorted(b["verified_models"]),
+                "discovered_models": sorted(b["discovered_models"]),
+                "failed_models": dict(b["failed_models"]),
+            }
+
+    def model_status(
+        self, model_id: str, provider: str, *, has_credential: bool, local_installed: bool
+    ) -> str:
+        pid = provider.lower()
+        if pid == "ollama":
+            return "installed_local" if local_installed else "not_pulled"
+        if not has_credential:
+            return "credentials_required"
+        with self._lock:
+            b = self._bucket(pid)
+            if model_id in b["verified_models"]:
+                return "verified_ready"
+            if model_id in b["failed_models"]:
+                return str(b["failed_models"][model_id])
+            if model_id in b["discovered_models"]:
+                return "listed_in_api"
+        return "unverified"
+
+    def clear(self) -> None:
+        with self._lock:
+            self._providers.clear()
+
+
+PROVIDER_HEALTH = ProviderHealthTracker()
 
 
 def discover_gemini_models(
@@ -81,27 +222,36 @@ def discover_gemini_models(
     """Query the official Google Gemini v1beta models endpoint and normalize specs cleanly."""
     api_key = credentials.get_cloud_key("google")
     if not api_key:
-        raise MissingCredentialError(
+        msg = (
             "Missing official Google Gemini API key (GEMINI_API_KEY). "
             "Note: consumer Gemini subscriptions do not grant Gemini API access."
         )
+        PROVIDER_HEALTH.record_failure("google", None, msg, error_type="not_configured")
+        raise MissingCredentialError(msg)
 
     url = "https://generativelanguage.googleapis.com/v1beta/models"
     try:
         with httpx.Client(transport=transport, timeout=timeout) as client:
             resp = client.get(url, params={"key": api_key})
     except httpx.HTTPError as exc:
-        raise EngineConnectionError(f"Failed contacting Google Gemini API: {exc}") from exc
+        msg = f"Failed contacting Google Gemini API: {exc}"
+        PROVIDER_HEALTH.record_failure("google", None, msg, error_type="network_error")
+        raise EngineConnectionError(msg) from exc
 
     if resp.status_code in {401, 403}:
-        raise EngineConnectionError(
+        msg = (
             f"Google Gemini API authentication failed (HTTP {resp.status_code}). "
             "Verify an official Gemini API key (consumer Gemini subscriptions alone are not API keys)."
         )
-    if resp.status_code >= 400:
-        raise EngineConnectionError(
-            f"Google Gemini models discovery failed ({resp.status_code}): {resp.text[:250]}"
+        PROVIDER_HEALTH.record_failure(
+            "google", None, msg, status_code=resp.status_code, error_type="auth_error"
         )
+        raise EngineConnectionError(msg)
+    if resp.status_code >= 400:
+        et = classify_cloud_error(resp.status_code, resp.text)
+        msg = f"Google Gemini models discovery failed ({resp.status_code}): {resp.text[:250]}"
+        PROVIDER_HEALTH.record_failure("google", None, msg, status_code=resp.status_code, error_type=et)
+        raise EngineConnectionError(msg)
 
     payload = resp.json()
     discovered: list[dict[str, Any]] = []
@@ -169,15 +319,25 @@ def discover_provider_models(
         ]
 
     if pid == "google":
-        return discover_gemini_models(credentials, transport=transport, timeout=timeout)
+        discovered_g = discover_gemini_models(credentials, transport=transport, timeout=timeout)
+        PROVIDER_HEALTH.record_discovery("google", [m["id"] for m in discovered_g], ok=True)
+        return discovered_g
 
-    if pid not in CLOUD_PROVIDER_BASE_URLS:
-        raise ValueError(f"Unsupported provider: '{provider_id}'.")
+    if pid not in SUPPORTED_CLOUD_PROVIDERS:
+        raise ValueError(
+            f"Unsupported provider: '{provider_id}'. Supported providers: {', '.join(SUPPORTED_PROVIDERS)}."
+        )
 
     api_key = credentials.get_cloud_key(pid)
     if not api_key:
         envs = ", ".join(CLOUD_KEY_ENV_MAP.get(pid, ()))
-        raise MissingCredentialError(f"Missing official API key for provider '{pid}' ({envs}).")
+        msg = f"Not configured: API credentials required for provider '{pid}' ({envs})." + (
+            " Consumer Claude subscriptions do not automatically grant Anthropic API access."
+            if pid == "anthropic"
+            else ""
+        )
+        PROVIDER_HEALTH.record_failure(pid, None, msg, error_type="not_configured")
+        raise MissingCredentialError(msg)
 
     base_url = CLOUD_PROVIDER_BASE_URLS[pid].rstrip("/")
     headers = (
@@ -189,12 +349,18 @@ def discover_provider_models(
         with httpx.Client(transport=transport, timeout=timeout) as client:
             resp = client.get(f"{base_url}/models", headers=headers)
     except httpx.HTTPError as exc:
+        PROVIDER_HEALTH.record_failure(pid, None, str(exc), error_type="network_error")
         raise EngineConnectionError(f"Connection failed for provider '{pid}': {exc}") from exc
 
     if resp.status_code in {401, 403}:
-        raise EngineConnectionError(f"Authentication failed for '{pid}' (HTTP {resp.status_code}).")
+        msg = f"Authentication failed for '{pid}' (HTTP {resp.status_code})."
+        PROVIDER_HEALTH.record_failure(pid, None, msg, status_code=resp.status_code, error_type="auth_error")
+        raise EngineConnectionError(msg)
     if resp.status_code >= 400:
-        raise EngineConnectionError(f"Provider '{pid}' returned HTTP {resp.status_code}: {resp.text[:200]}")
+        err_t = classify_cloud_error(resp.status_code, resp.text)
+        msg = f"Provider '{pid}' returned HTTP {resp.status_code}: {resp.text[:200]}"
+        PROVIDER_HEALTH.record_failure(pid, None, msg, status_code=resp.status_code, error_type=err_t)
+        raise EngineConnectionError(msg)
 
     body = resp.json()
     raw_items = body.get("data") or body.get("models") or []
@@ -214,6 +380,7 @@ def discover_provider_models(
                 "offline_capable": False,
             }
         )
+    PROVIDER_HEALTH.record_discovery(pid, [m["id"] for m in out], ok=True)
     return out
 
 
@@ -224,12 +391,27 @@ def check_provider_connection(
     connectivity: Any = None,
     ollama_host: str = "http://127.0.0.1:11434",
     transport: httpx.BaseTransport | None = None,
+    test_model: str | None = None,
 ) -> dict[str, Any]:
     """Verify official credentials/reachability cleanly, never touching network when offline_only=True."""
+    from jarvis.core.types import Message, Role
+    from jarvis.engines.cloud import CloudEngine
+
     pid = provider_id.strip().lower()
     meta = PROVIDER_METADATA.get(
         pid, {"name": pid.capitalize(), "auth_method": "official_api_key", "local_only": False}
     )
+    if pid not in SUPPORTED_PROVIDERS:
+        return {
+            "ok": False,
+            "provider_id": pid,
+            "blocked_offline": False,
+            "auth_method": meta.get("auth_method", "official_api_key"),
+            "models": [],
+            "message": (
+                f"Provider '{pid}' is disabled. Jarvis strictly supports: google, openai, anthropic, ollama."
+            ),
+        }
 
     if pid != "ollama" and connectivity is not None and connectivity.offline_only:
         return {
@@ -246,12 +428,25 @@ def check_provider_connection(
             ollama = get_engine_instance("ollama", host=ollama_host, timeout_seconds=3.0, transport=transport)
             healthy = ollama.health()
             models = ollama.list_models() if healthy else []
+            PROVIDER_HEALTH.record_discovery("ollama", [str(m) for m in models], ok=healthy)
+            verified = False
+            if healthy and test_model:
+                res = ollama.generate(
+                    [Message(role=Role.USER, content="Reply OK")],
+                    model=test_model,
+                    max_tokens=8,
+                    temperature=0.0,
+                )
+                verified = bool(res is not None)
+                if verified:
+                    PROVIDER_HEALTH.record_success("ollama", test_model)
             return {
                 "ok": healthy,
                 "provider_id": "ollama",
                 "blocked_offline": False,
                 "auth_method": "local_daemon",
                 "models": [m for m in models],
+                "model_verified": verified if test_model else None,
                 "message": (
                     f"Ollama local daemon reachable ({len(models)} installed model(s))."
                     if healthy
@@ -259,12 +454,14 @@ def check_provider_connection(
                 ),
             }
         except Exception as exc:  # noqa: BLE001
+            PROVIDER_HEALTH.record_failure("ollama", test_model, str(exc), error_type="unavailable")
             return {
                 "ok": False,
                 "provider_id": "ollama",
                 "blocked_offline": False,
                 "auth_method": "local_daemon",
                 "models": [],
+                "model_verified": False if test_model else None,
                 "message": str(exc),
             }
 
@@ -275,6 +472,25 @@ def check_provider_connection(
             ollama_host=ollama_host,
             transport=transport,
         )
+        if test_model:
+            ce = CloudEngine(credentials=credentials, timeout_seconds=25.0, transport=transport)
+            ce.generate(
+                [Message(role=Role.USER, content="Reply with one word: OK")],
+                model=test_model,
+                max_tokens=16,
+                temperature=0.2,
+            )
+            return {
+                "ok": True,
+                "provider_id": pid,
+                "blocked_offline": False,
+                "auth_method": meta["auth_method"],
+                "models": [m["id"] for m in models],
+                "discovered_count": len(models),
+                "model_verified": True,
+                "verified_model": test_model,
+                "message": f"Verified official API & inference for {test_model}.",
+            }
         return {
             "ok": True,
             "provider_id": pid,
@@ -282,6 +498,7 @@ def check_provider_connection(
             "auth_method": meta["auth_method"],
             "models": [m["id"] for m in models],
             "discovered_count": len(models),
+            "model_verified": None,
             "message": f"Connected cleanly via official API ({len(models)} model(s) discovered).",
         }
     except (MissingCredentialError, EngineConnectionError, ValueError) as exc:
@@ -291,6 +508,7 @@ def check_provider_connection(
             "blocked_offline": False,
             "auth_method": meta["auth_method"],
             "models": [],
+            "model_verified": False if test_model else None,
             "message": str(exc),
         }
 
@@ -303,13 +521,18 @@ def provider_usage_breakdown(telemetry_store: Any) -> dict[str, Any]:
 
     for model_id, stats in by_model.items():
         if "/" in model_id:
-            provider, _ = resolve_cloud_provider(model_id)
+            try:
+                provider, _ = resolve_cloud_provider(model_id)
+            except EngineConnectionError:
+                provider = "ollama"
         else:
             low = model_id.lower()
             if low.startswith("gemini"):
                 provider = "google"
             elif low.startswith("claude"):
                 provider = "anthropic"
+            elif low.startswith(("gpt-", "o1", "o3", "o4", "chatgpt")):
+                provider = "openai"
             else:
                 provider = "ollama"
 

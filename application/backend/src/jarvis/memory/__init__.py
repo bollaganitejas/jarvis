@@ -50,6 +50,7 @@ from jarvis.memory.knowledge_engine import (
     normalize_url_for_dedup,
     validate_url_static,
 )
+from jarvis.memory.project_cache import ProjectIntelligenceCache
 from jarvis.memory.sessions import Session, SessionCheckpoint, SessionMessage, UnifiedSessionStore
 from jarvis.memory.sync_engine import SyncEngine
 
@@ -77,6 +78,7 @@ __all__ = [
     "MEMORY_CATEGORIES",
     "MemoryBackend",
     "ObsidianConnector",
+    "ProjectIntelligenceCache",
     "RSSConnector",
     "RawDocument",
     "Relation",

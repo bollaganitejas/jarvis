@@ -6,9 +6,15 @@ import ctypes
 import os
 import platform
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 from jarvis.core.types import GpuInfo, HardwareInfo
+
+_GPU_PROBE_LOCK = threading.Lock()
+_GPU_PROBE_CACHE: tuple[float, float | None, int | None] = (0.0, None, None)
+_GPU_PROBE_TTL_SECONDS = 5.0
 
 
 def detect_total_ram_gb() -> float:
@@ -126,7 +132,11 @@ def detect_hardware() -> HardwareInfo:
     )
 
 
-def detect_live_resources(include_gpu: bool = False) -> dict[str, float | int | None]:
+def detect_live_resources(
+    include_gpu: bool = False,
+    *,
+    refresh: bool = False,
+) -> dict[str, float | int | None]:
     """Read real-time host free RAM, load percentage, and optional NVIDIA GPU usage."""
     ram_available_gb: float | None = None
     memory_load_pct: int | None = None
@@ -175,24 +185,33 @@ def detect_live_resources(include_gpu: bool = False) -> dict[str, float | int | 
             pass
 
     if include_gpu:
-        try:
-            proc = subprocess.run(
-                [
-                    "nvidia-smi",
-                    "--query-gpu=memory.used,utilization.gpu",
-                    "--format=csv,noheader,nounits",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=1.5,
-            )
-            if proc.returncode == 0 and proc.stdout.strip():
-                first = proc.stdout.strip().splitlines()[0]
-                used_mib, util_pct = first.split(",", 1)
-                gpu_vram_used_gb = round(float(used_mib.strip()) / 1024.0, 2)
-                gpu_utilization_pct = int(float(util_pct.strip()))
-        except Exception:
-            pass
+        global _GPU_PROBE_CACHE
+        now = time.monotonic()
+        with _GPU_PROBE_LOCK:
+            cached_at, cached_vram, cached_util = _GPU_PROBE_CACHE
+            if not refresh and cached_at > 0 and (now - cached_at) < _GPU_PROBE_TTL_SECONDS:
+                gpu_vram_used_gb = cached_vram
+                gpu_utilization_pct = cached_util
+            else:
+                try:
+                    proc = subprocess.run(
+                        [
+                            "nvidia-smi",
+                            "--query-gpu=memory.used,utilization.gpu",
+                            "--format=csv,noheader,nounits",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=1.5,
+                    )
+                    if proc.returncode == 0 and proc.stdout.strip():
+                        first = proc.stdout.strip().splitlines()[0]
+                        used_mib, util_pct = first.split(",", 1)
+                        gpu_vram_used_gb = round(float(used_mib.strip()) / 1024.0, 2)
+                        gpu_utilization_pct = int(float(util_pct.strip()))
+                except Exception:
+                    pass
+                _GPU_PROBE_CACHE = (now, gpu_vram_used_gb, gpu_utilization_pct)
 
     return {
         "ram_available_gb": ram_available_gb,

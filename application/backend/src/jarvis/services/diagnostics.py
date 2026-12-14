@@ -416,6 +416,17 @@ class SelfDiagnosticsService:
             else "healthy"
         )
 
+        perf_snap = (
+            c.pipeline.performance_snapshot()
+            if getattr(c, "pipeline", None) is not None and hasattr(c.pipeline, "performance_snapshot")
+            else {}
+        )
+        proj_cache_snap = (
+            c.project_cache.stats()
+            if getattr(c, "project_cache", None) is not None and hasattr(c.project_cache, "stats")
+            else {}
+        )
+
         return {
             "overall_status": overall,
             "checked_at": checked_at,
@@ -424,6 +435,8 @@ class SelfDiagnosticsService:
             "warnings": warnings,
             "suggested_fixes": suggested_fixes,
             "recent_restarts": self._restart_log[-10:],
+            "performance": perf_snap,
+            "project_cache": proj_cache_snap,
             "checks": {
                 "backend": backend_check,
                 "frontend": frontend_check,

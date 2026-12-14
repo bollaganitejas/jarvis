@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+import threading
 import time
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
@@ -13,7 +17,7 @@ from jarvis.core.events import EventBus, EventType
 from jarvis.core.hardware import detect_hardware
 from jarvis.core.types import HardwareInfo, Message, Role, StreamChunk, TelemetryRecord
 from jarvis.engines.base import EngineConnectionError, InferenceEngine, MissingCredentialError
-from jarvis.engines.catalog import get_engine_instance
+from jarvis.engines.catalog import SUPPORTED_CLOUD_PROVIDERS, get_engine_instance
 from jarvis.engines.cloud import resolve_cloud_provider
 from jarvis.engines.resource_guard import LocalInferenceGuard, is_gpu_oom_error
 from jarvis.engines.routing import MultiEngine, OfflineModeError, analyze_query_complexity
@@ -23,7 +27,28 @@ from jarvis.observability.telemetry import (
     compute_itl_stats,
     estimate_flops,
 )
+from jarvis.prompts.context_optimizer import normalize_response_style, optimize_messages
 from jarvis.security.guardrails import GuardrailsEngine
+
+_PARTIAL_SECRET_RE = re.compile(r"(?:AIza|sk-|ghp_|xox[abp]-|-----BEGIN)[A-Za-z0-9_=-]{0,36}$")
+_DEFAULT_ROUTE_THINKING: dict[str, str] = {
+    "general": "low",
+    "voice": "low",
+    "classification": "low",
+    "knowledge_retrieval": "low",
+    "agent_workers": "low",
+    "pdf_analysis": "low",
+    "summarization": "low",
+    "coding": "low",
+    "research": "medium",
+    "document_analysis": "medium",
+    "complex": "high",
+    "debugging": "high",
+    "code_review": "high",
+    "planning": "high",
+    "deep_research": "high",
+    "security_research": "high",
+}
 
 
 class BudgetExceededError(RuntimeError):
@@ -88,6 +113,89 @@ class InferencePipeline:
             allow_cpu_fallback=config.engine.allow_cpu_fallback,
             acquire_timeout=min(30.0, max(5.0, float(config.engine.timeout_seconds) / 2.0)),
         )
+        self._perf_lock = threading.RLock()
+        self._perf: dict[str, Any] = {
+            "model_calls": 0,
+            "cache_hits": 0,
+            "cache_misses": 0,
+            "api_failures": 0,
+            "fallbacks": 0,
+            "retries": 0,
+            "fast_path_hits": 0,
+            "context_tokens_total": 0,
+            "context_compressed_turns": 0,
+            "ttft_sum_ms": 0.0,
+            "ttft_samples": 0,
+            "last_ttft_ms": 0.0,
+            "latency_sum_ms": 0.0,
+            "latency_samples": 0,
+            "last_latency_ms": 0.0,
+            "tps_sum": 0.0,
+            "tps_samples": 0,
+            "last_tps": 0.0,
+        }
+        self._response_cache: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+        self._cache_ttl_seconds = 300.0
+        self._cache_max_entries = 128
+
+    def performance_snapshot(self) -> dict[str, Any]:
+        """Return live inference/cache/latency performance counters cleanly."""
+        with self._perf_lock:
+            hits = int(self._perf["cache_hits"])
+            misses = int(self._perf["cache_misses"])
+            total_lookups = hits + misses
+            ttft_n = int(self._perf["ttft_samples"])
+            lat_n = int(self._perf["latency_samples"])
+            tps_n = int(self._perf["tps_samples"])
+            calls = int(self._perf["model_calls"])
+            return {
+                "model_calls": calls,
+                "cache_hits": hits,
+                "cache_misses": misses,
+                "api_failures": int(self._perf["api_failures"]),
+                "fallbacks": int(self._perf["fallbacks"]),
+                "retries": int(self._perf["retries"]),
+                "fast_path_hits": int(self._perf["fast_path_hits"]),
+                "context_tokens_total": int(self._perf["context_tokens_total"]),
+                "avg_context_tokens": round(int(self._perf["context_tokens_total"]) / calls, 1)
+                if calls
+                else 0.0,
+                "context_compressed_turns": int(self._perf["context_compressed_turns"]),
+                "avg_ttft_ms": round(float(self._perf["ttft_sum_ms"]) / ttft_n, 1) if ttft_n else 0.0,
+                "last_ttft_ms": round(float(self._perf["last_ttft_ms"]), 1),
+                "avg_latency_ms": round(float(self._perf["latency_sum_ms"]) / lat_n, 1) if lat_n else 0.0,
+                "last_latency_ms": round(float(self._perf["last_latency_ms"]), 1),
+                "avg_tokens_per_sec": round(float(self._perf["tps_sum"]) / tps_n, 2) if tps_n else 0.0,
+                "last_tokens_per_sec": round(float(self._perf["last_tps"]), 2),
+                "cache_entries": len(self._response_cache),
+                "cache_hit_rate": round(hits / total_lookups, 3) if total_lookups else 0.0,
+            }
+
+    def _record_latency_perf(
+        self, *, latency_s: float, ttft_s: float, tps: float, context_tokens: int, compressed_turns: int
+    ) -> None:
+        lat_ms = round(max(0.0, latency_s) * 1000.0, 2)
+        ttft_ms = round(max(0.0, ttft_s) * 1000.0, 2)
+        with self._perf_lock:
+            self._perf["latency_sum_ms"] = float(self._perf["latency_sum_ms"]) + lat_ms
+            self._perf["latency_samples"] = int(self._perf["latency_samples"]) + 1
+            self._perf["last_latency_ms"] = lat_ms
+            if ttft_ms > 0:
+                self._perf["ttft_sum_ms"] = float(self._perf["ttft_sum_ms"]) + ttft_ms
+                self._perf["ttft_samples"] = int(self._perf["ttft_samples"]) + 1
+                self._perf["last_ttft_ms"] = ttft_ms
+            if tps > 0:
+                self._perf["tps_sum"] = float(self._perf["tps_sum"]) + tps
+                self._perf["tps_samples"] = int(self._perf["tps_samples"]) + 1
+                self._perf["last_tps"] = round(tps, 2)
+            self._perf["context_tokens_total"] = int(self._perf["context_tokens_total"]) + int(context_tokens)
+            self._perf["context_compressed_turns"] = int(self._perf["context_compressed_turns"]) + int(
+                compressed_turns
+            )
+
+    def _bump_perf(self, key: str, delta: int = 1) -> None:
+        with self._perf_lock:
+            self._perf[key] = int(self._perf.get(key, 0)) + delta
 
     def _missing_cloud_consent(
         self, messages: Sequence[Message], *, task_type: str | None = None
@@ -122,6 +230,49 @@ class InferencePipeline:
         self._engines[key] = eng
         return eng
 
+    def _infer_route_key(
+        self,
+        messages: Sequence[Message],
+        *,
+        task_type: str | None = None,
+    ) -> str:
+        intel = self._config.intelligence
+        if task_type and task_type in intel.task_routes:
+            return task_type
+        if messages:
+            last_user = next((m.content for m in reversed(messages) if m.role.value == "user"), "")
+            ctx = analyze_query_complexity(last_user, history_len=len(messages))
+            if ctx.query_class in intel.task_routes:
+                return ctx.query_class
+            if ctx.query_class == "analysis" and "complex" in intel.task_routes:
+                return "complex"
+            if ctx.complexity_tier in intel.task_routes:
+                return ctx.complexity_tier
+        return "general"
+
+    def _can_auto_route_cloud(
+        self, candidate_model: str, messages: Sequence[Message], *, task_type: str | None = None
+    ) -> bool:
+        """Return True only when a candidate cloud model has online connectivity, key, and consent."""
+        intel = self._config.intelligence
+        if "/" not in candidate_model:
+            return True
+        if intel.offline_only:
+            return False
+        try:
+            prov, _ = resolve_cloud_provider(candidate_model)
+        except EngineConnectionError:
+            return False
+        if not intel.enabled_providers.get(prov, True):
+            return False
+        if self._connectivity is not None and not self._connectivity.check_internet():
+            return False
+        if not self._credentials.get_cloud_key(prov):
+            return False
+        if self._missing_cloud_consent(messages, task_type=task_type):
+            return False
+        return True
+
     def _select_model_for_task(
         self,
         messages: Sequence[Message],
@@ -134,24 +285,55 @@ class InferencePipeline:
         intel = self._config.intelligence
         if model and (model_override or model != intel.default_model):
             return model, "explicit_model"
+        if intel.routing_mode == "manual" and model:
+            return model, "manual_model"
         if agent and agent in intel.per_agent_models:
             return intel.per_agent_models[agent], f"agent_route:{agent}"
         if task_type and task_type in intel.task_routes:
-            return intel.task_routes[task_type], f"task_route:{task_type}"
+            chosen = intel.task_routes[task_type]
+            # Fast Response Mode: promote simple coding questions to Gemini 4 Hydrogen when consented & online
+            if (
+                intel.fast_response_mode
+                and task_type == "coding"
+                and chosen == "qwen2.5-coder:3b"
+                and model is None
+            ):
+                last_user = next((m.content for m in reversed(messages) if m.role.value == "user"), "")
+                ctx = analyze_query_complexity(last_user, history_len=len(messages))
+                if ctx.complexity_tier in {"simple", "moderate"} and self._can_auto_route_cloud(
+                    "google/gemini-4-hydrogen", messages, task_type="coding"
+                ):
+                    return "google/gemini-4-hydrogen", "fast_route:coding_hydrogen"
+            return chosen, f"task_route:{task_type}"
         if self._config.learning.routing_policy == "task" and messages:
-            last_user = next((m.content for m in reversed(messages) if m.role.value == "user"), "")
-            ctx = analyze_query_complexity(last_user, history_len=len(messages))
-            route_key = (
-                ctx.query_class
-                if ctx.query_class in intel.task_routes
-                else (
-                    "complex"
-                    if ctx.query_class == "analysis" and "complex" in intel.task_routes
-                    else ctx.complexity_tier
-                )
-            )
+            route_key = self._infer_route_key(messages, task_type=task_type)
             if route_key in intel.task_routes:
                 return intel.task_routes[route_key], f"auto_task:{route_key}"
+        if intel.routing_mode == "auto" and messages and not model_override:
+            last_user = next((m.content for m in reversed(messages) if m.role.value == "user"), "")
+            ctx = analyze_query_complexity(last_user, history_len=len(messages))
+            route_key = "complex" if ctx.query_class == "analysis" else ctx.query_class
+            # Respect explicit local model argument when query is ordinary general chat
+            if route_key == "general" and model is not None:
+                return model, "explicit_local_default"
+            if route_key in intel.task_routes:
+                chosen = intel.task_routes[route_key]
+                if (
+                    intel.fast_response_mode
+                    and route_key == "coding"
+                    and chosen == "qwen2.5-coder:3b"
+                    and ctx.complexity_tier in {"simple", "moderate"}
+                    and self._can_auto_route_cloud("google/gemini-4-hydrogen", messages, task_type="coding")
+                ):
+                    return "google/gemini-4-hydrogen", "fast_route:coding_hydrogen"
+                if "/" in chosen:
+                    if intel.offline_only:
+                        return intel.fallback_model, f"offline_task:{route_key}"
+                    if route_key == "general" and not self._can_auto_route_cloud(
+                        chosen, messages, task_type=task_type
+                    ):
+                        return (model or intel.default_model), "local_fast_fallback"
+                return chosen, f"auto_task:{route_key}"
         return (model or intel.default_model), "default"
 
     def preview_route(
@@ -178,16 +360,24 @@ class InferencePipeline:
         key = engine or self._config.engine.default
         cloud_provider = ""
         if key == "cloud" or ("/" in chosen_model and engine in {None, "cloud"}):
-            prov, _ = resolve_cloud_provider(chosen_model)
-            if prov in {"openai", "anthropic", "google", "openrouter", "deepseek", "minimax", "nim"}:
-                key = "cloud"
-                cloud_provider = prov
+            prefix = chosen_model.split("/", 1)[0].lower()
+            if prefix == "ollama":
+                key = "ollama"
+                chosen_model = chosen_model.split("/", 1)[1]
+            elif prefix in {"google", "openai", "anthropic", "gemini", "claude", "codex"} or key == "cloud":
+                prov, _ = resolve_cloud_provider(chosen_model)
+                if prov in SUPPORTED_CLOUD_PROVIDERS:
+                    key = "cloud"
+                    cloud_provider = prov
+            else:
+                # Raise explicitly for disallowed cloud providers such as nim/openrouter/groq/deepseek
+                resolve_cloud_provider(chosen_model)
 
         fallback_used = False
         fallback_reason = ""
         if key == "cloud":
             if self._connectivity is not None:
-                allowed, deny_reason = self._connectivity.is_cloud_allowed(cloud_provider or "openai")
+                allowed, deny_reason = self._connectivity.is_cloud_allowed(cloud_provider or "google")
             elif intel.offline_only:
                 allowed, deny_reason = False, "offline_only"
             elif cloud_provider and not intel.enabled_providers.get(cloud_provider, True):
@@ -205,9 +395,34 @@ class InferencePipeline:
                 fallback_used = True
                 fallback_reason = deny_reason
                 if intel.auto_fallback_local:
-                    key = "ollama"
-                    chosen_model = intel.fallback_model
-                    reason = f"fallback:{deny_reason}"
+                    if (
+                        model_override
+                        or deny_reason.startswith("privacy_consent_required")
+                        or intel.offline_only
+                        or deny_reason == "internet_unavailable"
+                    ):
+                        key = "ollama"
+                        chosen_model = intel.fallback_model
+                        reason = f"fallback:{deny_reason}"
+                    else:
+                        # Check secondary configured/authorized cloud provider in priority order before Ollama
+                        route_key = self._infer_route_key(msgs, task_type=task_type)
+                        next_cloud = self._first_eligible_cloud_candidate(
+                            msgs,
+                            exclude_provider=cloud_provider,
+                            exclude_model=chosen_model,
+                            route_key=route_key,
+                            task_type=task_type,
+                        )
+                        if next_cloud:
+                            key = "cloud"
+                            chosen_model = next_cloud
+                            cloud_provider = resolve_cloud_provider(next_cloud)[0]
+                            reason = f"fallback:{deny_reason}"
+                        else:
+                            key = "ollama"
+                            chosen_model = intel.fallback_model
+                            reason = f"fallback:{deny_reason}"
                 else:
                     return {
                         "engine": "blocked",
@@ -244,9 +459,16 @@ class InferencePipeline:
         key = engine_key or self._config.engine.default
 
         if not engine_key and "/" in target_model:
-            prov, _ = resolve_cloud_provider(target_model)
-            if prov in {"openai", "anthropic", "google", "openrouter", "deepseek", "minimax", "nim"}:
-                key = "cloud"
+            prefix = target_model.split("/", 1)[0].lower()
+            if prefix == "ollama":
+                key = "ollama"
+                target_model = target_model.split("/", 1)[1]
+            elif prefix in {"google", "openai", "anthropic", "gemini", "claude", "codex"}:
+                prov, _ = resolve_cloud_provider(target_model)
+                if prov in SUPPORTED_CLOUD_PROVIDERS:
+                    key = "cloud"
+            else:
+                resolve_cloud_provider(target_model)
 
         # Strict offline-only, disabled-provider & privacy consent protection
         intel = self._config.intelligence
@@ -272,6 +494,32 @@ class InferencePipeline:
                     raise OfflineModeError(
                         f"Cloud request blocked ({deny_reason}) and auto_fallback_local is disabled."
                     )
+                if not (
+                    model_override
+                    or deny_reason.startswith("privacy_consent_required")
+                    or intel.offline_only
+                    or deny_reason == "internet_unavailable"
+                ):
+                    route_key = self._infer_route_key(messages, task_type=task_type)
+                    next_cloud = self._first_eligible_cloud_candidate(
+                        messages,
+                        exclude_provider=prov,
+                        exclude_model=target_model,
+                        route_key=route_key,
+                        task_type=task_type,
+                    )
+                    if next_cloud:
+                        self._emit(
+                            EventType.MODEL_ROUTED,
+                            {
+                                "requested_model": target_model,
+                                "selected_model": next_cloud,
+                                "selected_engine": "cloud",
+                                "fallback_used": True,
+                                "reason": deny_reason,
+                            },
+                        )
+                        return self._get_or_create_engine("cloud"), next_cloud
                 self._emit(
                     EventType.MODEL_ROUTED,
                     {
@@ -460,6 +708,138 @@ class InferencePipeline:
                 return m, installed
         return None, installed
 
+    def _eligible_cloud_candidates(
+        self,
+        messages: Sequence[Message],
+        *,
+        exclude_provider: str = "",
+        exclude_model: str = "",
+        route_key: str = "general",
+        task_type: str | None = None,
+    ) -> list[str]:
+        """Ordered authorized cloud fallbacks across configured providers (Google -> OpenAI -> Claude)."""
+        intel = self._config.intelligence
+        if intel.offline_only:
+            return []
+        if self._connectivity is not None and not self._connectivity.check_internet():
+            return []
+        if self._missing_cloud_consent(messages, task_type=task_type):
+            return []
+
+        by_prio = {
+            "google": "google/gemini-4-neon"
+            if route_key in {"complex", "research", "deep_research", "planning", "security_research"}
+            else "google/gemini-4-hydrogen",
+            "openai": "openai/gpt-6.3-astra"
+            if route_key in {"complex", "research", "deep_research", "planning", "security_research"}
+            else ("openai/gpt-6.1-terra" if route_key == "vision" else "openai/gpt-6.2-sol"),
+            "anthropic": "anthropic/claude-opus-5-5"
+            if route_key in {"complex", "deep_research", "planning", "security_research"}
+            else "anthropic/claude-sonnet-5-5",
+        }
+        ordered: list[str] = []
+        for cand in intel.route_fallbacks.get(route_key, []):
+            if "/" in cand and cand not in ordered:
+                ordered.append(cand)
+        for prov in intel.provider_priority:
+            p = prov.strip().lower()
+            if p in by_prio and by_prio[p] not in ordered:
+                ordered.append(by_prio[p])
+
+        out: list[str] = []
+        for cand in ordered:
+            if cand == exclude_model:
+                continue
+            try:
+                prov, _ = resolve_cloud_provider(cand)
+            except EngineConnectionError:
+                continue
+            if prov == exclude_provider:
+                continue
+            if not intel.enabled_providers.get(prov, prov in {"google", "openai"}):
+                continue
+            if not self._credentials.get_cloud_key(prov):
+                continue
+            out.append(cand)
+        return out
+
+    def _first_eligible_cloud_candidate(
+        self,
+        messages: Sequence[Message],
+        *,
+        exclude_provider: str = "",
+        exclude_model: str = "",
+        route_key: str = "general",
+        task_type: str | None = None,
+    ) -> str | None:
+        cands = self._eligible_cloud_candidates(
+            messages,
+            exclude_provider=exclude_provider,
+            exclude_model=exclude_model,
+            route_key=route_key,
+            task_type=task_type,
+        )
+        return cands[0] if cands else None
+
+    def _prepare_call_params(
+        self,
+        route_key: str,
+        max_tokens: int,
+        kwargs: dict[str, Any],
+        *,
+        target_model: str = "",
+    ) -> tuple[int, dict[str, Any], str]:
+        intel = self._config.intelligence
+        call_kw = dict(kwargs)
+        explicit_style = call_kw.pop("response_style", None)
+        eff_style = normalize_response_style(
+            explicit_style or ("brief" if intel.short_response_mode else intel.response_style)
+        )
+        eff_max = int(max_tokens)
+        if eff_style == "brief" and route_key not in {
+            "complex",
+            "deep_research",
+            "research",
+            "planning",
+        }:
+            eff_max = min(eff_max, 256)
+        elif eff_style == "detailed":
+            eff_max = max(eff_max, 1536)
+
+        if "reasoning_effort" not in call_kw:
+            effort = (
+                (
+                    str(call_kw.get("thinking_level") or "")
+                    or intel.route_reasoning.get(route_key)
+                    or intel.reasoning_effort
+                )
+                .strip()
+                .lower()
+            )
+            if not effort and target_model.startswith("google/gemini-4"):
+                # Automatic Gemini 4 thinking depth: LOW for Hydrogen routine work, HIGH for complex Neon
+                effort = (
+                    "low" if "hydrogen" in target_model else _DEFAULT_ROUTE_THINKING.get(route_key, "medium")
+                )
+            if effort == "minimal" and "gemini-4" in target_model:
+                effort = "low"
+            if effort:
+                call_kw["reasoning_effort"] = effort
+        return eff_max, call_kw, eff_style
+
+    @staticmethod
+    def _cache_key(model: str, messages: Sequence[Message], temperature: float, max_tokens: int) -> str:
+        raw = json.dumps(
+            {
+                "model": model,
+                "msgs": [(m.role.value, m.content) for m in messages],
+                "temp": round(float(temperature), 2),
+                "max": int(max_tokens),
+            },
+            sort_keys=True,
+        )
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
     def _run_local_sync_with_404_fallback(
         self,
         eng: InferenceEngine,
@@ -549,6 +929,33 @@ class InferencePipeline:
         )
         self._check_budget(eng.engine_id)
         safe_messages = self._guardrails.prepare_messages(messages)
+        route_key = self._infer_route_key(safe_messages, task_type=task_type)
+        eff_max_tokens, call_kwargs, eff_style = self._prepare_call_params(
+            route_key, max_tokens, kwargs, target_model=target_model
+        )
+        opt_ctx = optimize_messages(
+            safe_messages,
+            max_context_tokens=self._config.intelligence.context_max_tokens,
+            response_style=eff_style,
+            include_style_hint=eff_style in {"brief", "detailed"},
+        )
+        safe_messages = opt_ctx.messages
+        use_cache = bool(call_kwargs.pop("use_cache", False)) or (
+            route_key in {"classification", "knowledge_retrieval"} and temperature <= 0.2 and not tools
+        )
+        if use_cache and not tools:
+            ck = self._cache_key(target_model, safe_messages, temperature, eff_max_tokens)
+            with self._perf_lock:
+                hit = self._response_cache.get(ck)
+                if hit and (time.monotonic() - hit[0]) < self._cache_ttl_seconds:
+                    self._response_cache.move_to_end(ck)
+                    self._perf["cache_hits"] += 1
+                    cached = dict(hit[1])
+                    cached["cache_hit"] = True
+                    return cached
+                self._perf["cache_misses"] += 1
+        else:
+            ck = ""
 
         self._emit(
             EventType.INFERENCE_START,
@@ -556,8 +963,10 @@ class InferencePipeline:
         )
         start = time.perf_counter()
         fallback_used = bool(pre_fallback.get("fallback_used"))
+        fallback_chain: list[dict[str, Any]] = []
         cpu_fallback_used = False
         execution_device = "cloud" if eng.engine_id == "cloud" else "gpu"
+        self._bump_perf("model_calls", 1)
 
         try:
             if eng.engine_id == "ollama":
@@ -572,9 +981,9 @@ class InferencePipeline:
                     safe_messages,
                     target_model=target_model,
                     temperature=temperature,
-                    max_tokens=max_tokens,
+                    max_tokens=eff_max_tokens,
                     tools=tools,
-                    call_kwargs=kwargs,
+                    call_kwargs=call_kwargs,
                     model_override=model_override,
                     fallback_used=fallback_used,
                 )
@@ -583,48 +992,108 @@ class InferencePipeline:
                     safe_messages,
                     model=target_model,
                     temperature=temperature,
-                    max_tokens=max_tokens,
+                    max_tokens=eff_max_tokens,
                     tools=tools,
-                    **kwargs,
+                    **call_kwargs,
                 )
         except (EngineConnectionError, MissingCredentialError) as exc:
-            # Never perform hidden fallback from local Ollama to cloud! Only cloud -> local allowed.
+            self._bump_perf("api_failures", 1)
+            fail_type = getattr(exc, "error_type", "error")
+            failed_prov = getattr(exc, "provider", "") or (
+                resolve_cloud_provider(target_model)[0] if eng.engine_id == "cloud" else eng.engine_id
+            )
+            fallback_chain.append(
+                {
+                    "model": target_model,
+                    "provider": failed_prov,
+                    "error_type": fail_type,
+                    "error": str(exc)[:180],
+                }
+            )
             if (
                 eng.engine_id == "cloud"
                 and not self._config.intelligence.offline_only
                 and self._config.intelligence.auto_fallback_local
             ):
-                eng = self._get_or_create_engine("ollama")
-                fallback_model = self._config.intelligence.fallback_model
-                fallback_used = True
-                self._emit(
-                    EventType.MODEL_ROUTED,
-                    {
-                        "requested_model": target_model,
-                        "selected_model": fallback_model,
-                        "selected_engine": "ollama",
-                        "fallback_used": True,
-                        "reason": str(exc),
-                    },
-                )
-                target_model = fallback_model
-                (
-                    raw,
-                    execution_device,
-                    cpu_fallback_used,
-                    target_model,
-                    fallback_used,
-                ) = self._run_local_sync_with_404_fallback(
-                    eng,
+                recovered = False
+                cloud_cands = self._eligible_cloud_candidates(
                     safe_messages,
-                    target_model=target_model,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    tools=tools,
-                    call_kwargs=kwargs,
-                    model_override=False,
-                    fallback_used=fallback_used,
+                    exclude_provider=failed_prov,
+                    exclude_model=target_model,
+                    route_key=route_key,
+                    task_type=task_type,
                 )
+                for cand_model in cloud_cands:
+                    cand_prov = resolve_cloud_provider(cand_model)[0]
+                    try:
+                        self._bump_perf("model_calls", 1)
+                        self._bump_perf("fallbacks", 1)
+                        self._emit(
+                            EventType.MODEL_ROUTED,
+                            {
+                                "requested_model": target_model,
+                                "selected_model": cand_model,
+                                "selected_engine": "cloud",
+                                "fallback_used": True,
+                                "reason": f"{fail_type}:{exc}",
+                            },
+                        )
+                        raw = eng.generate(
+                            safe_messages,
+                            model=cand_model,
+                            temperature=temperature,
+                            max_tokens=eff_max_tokens,
+                            tools=tools,
+                            **call_kwargs,
+                        )
+                        target_model = cand_model
+                        fallback_used = True
+                        recovered = True
+                        break
+                    except (EngineConnectionError, MissingCredentialError) as exc2:
+                        self._bump_perf("api_failures", 1)
+                        fallback_chain.append(
+                            {
+                                "model": cand_model,
+                                "provider": cand_prov,
+                                "error_type": getattr(exc2, "error_type", "error"),
+                                "error": str(exc2)[:180],
+                            }
+                        )
+                if not recovered:
+                    eng = self._get_or_create_engine("ollama")
+                    fallback_model = self._config.intelligence.fallback_model
+                    fallback_used = True
+                    self._bump_perf("model_calls", 1)
+                    self._bump_perf("fallbacks", 1)
+                    self._emit(
+                        EventType.MODEL_ROUTED,
+                        {
+                            "requested_model": target_model,
+                            "selected_model": fallback_model,
+                            "selected_engine": "ollama",
+                            "fallback_used": True,
+                            "reason": str(exc),
+                        },
+                    )
+                    target_model = fallback_model
+                    (
+                        raw,
+                        execution_device,
+                        cpu_fallback_used,
+                        target_model,
+                        fallback_used,
+                    ) = self._run_local_sync_with_404_fallback(
+                        eng,
+                        safe_messages,
+                        target_model=target_model,
+                        temperature=temperature,
+                        max_tokens=eff_max_tokens,
+                        tools=tools,
+                        call_kwargs=call_kwargs,
+                        model_override=False,
+                        fallback_used=fallback_used,
+                    )
             else:
                 raise
         elapsed = time.perf_counter() - start
@@ -647,23 +1116,48 @@ class InferencePipeline:
             ttft=elapsed,
             is_streaming=False,
         )
+        self._record_latency_perf(
+            latency_s=elapsed,
+            ttft_s=elapsed,
+            tps=float(telemetry.get("throughput_tok_per_sec") or 0.0),
+            context_tokens=opt_ctx.optimized_tokens,
+            compressed_turns=opt_ctx.compressed_turns,
+        )
+        if fallback_chain:
+            self._bump_perf("retries", len(fallback_chain))
         telemetry["fallback_used"] = fallback_used
+        telemetry["fallback_chain"] = fallback_chain
         telemetry["cpu_fallback_used"] = cpu_fallback_used
         telemetry["execution_device"] = execution_device
         telemetry["provider"] = provider_name
+        telemetry["cache_hit"] = False
+        telemetry["context_tokens"] = opt_ctx.optimized_tokens
+        telemetry["original_context_tokens"] = opt_ctx.original_tokens
+        telemetry["compressed_turns"] = opt_ctx.compressed_turns
+        telemetry["response_style"] = eff_style
+        if call_kwargs.get("reasoning_effort"):
+            telemetry["thinking_level"] = str(call_kwargs["reasoning_effort"])
         self._emit(EventType.INFERENCE_END, telemetry)
 
-        return {
+        result_payload = {
             **raw,
             "content": inspected,
             "engine": eng.engine_id,
             "provider": provider_name,
             "model": final_model,
             "fallback_used": fallback_used,
+            "fallback_chain": fallback_chain,
             "cpu_fallback_used": cpu_fallback_used,
             "execution_device": execution_device,
+            "cache_hit": False,
             "telemetry": telemetry,
         }
+        if ck and inspected and not tools:
+            with self._perf_lock:
+                self._response_cache[ck] = (time.monotonic(), dict(result_payload))
+                while len(self._response_cache) > self._cache_max_entries:
+                    self._response_cache.popitem(last=False)
+        return result_payload
 
     async def stream(
         self,
@@ -698,6 +1192,17 @@ class InferencePipeline:
         )
         self._check_budget(eng.engine_id)
         safe_messages = self._guardrails.prepare_messages(messages)
+        route_key = self._infer_route_key(safe_messages, task_type=task_type)
+        eff_max_tokens, call_kwargs, eff_style = self._prepare_call_params(
+            route_key, max_tokens, kwargs, target_model=target_model
+        )
+        opt_ctx = optimize_messages(
+            safe_messages,
+            max_context_tokens=self._config.intelligence.context_max_tokens,
+            response_style=eff_style,
+            include_style_hint=eff_style in {"brief", "detailed"},
+        )
+        safe_messages = opt_ctx.messages
 
         self._emit(
             EventType.INFERENCE_START,
@@ -710,7 +1215,6 @@ class InferencePipeline:
         itl_samples_ms: list[float] = []
         accumulated = ""
         emitted_len = 0
-        holdback_chars = 64
         last_usage: dict[str, int] = {}
 
         async def _iter_local_guarded(
@@ -797,6 +1301,7 @@ class InferencePipeline:
 
         async def _iter_with_fallback() -> AsyncIterator[StreamChunk]:
             nonlocal eng, target_model, stream_fallback_used, execution_device
+            self._bump_perf("model_calls", 1)
             try:
                 if eng.engine_id == "ollama":
                     async for c in _iter_local_with_404_fallback(
@@ -808,33 +1313,76 @@ class InferencePipeline:
                         safe_messages,
                         model=target_model,
                         temperature=temperature,
-                        max_tokens=max_tokens,
+                        max_tokens=eff_max_tokens,
                         tools=tools,
-                        **kwargs,
+                        **call_kwargs,
                     ):
                         yield c
             except (EngineConnectionError, MissingCredentialError) as exc:
+                self._bump_perf("api_failures", 1)
                 if (
                     eng.engine_id == "cloud"
                     and not self._config.intelligence.offline_only
                     and self._config.intelligence.auto_fallback_local
                     and first_token_at is None
                 ):
-                    eng = self._get_or_create_engine("ollama")
-                    target_model = self._config.intelligence.fallback_model
-                    stream_fallback_used = True
-                    execution_device = "gpu"
-                    self._emit(
-                        EventType.MODEL_ROUTED,
-                        {
-                            "selected_model": target_model,
-                            "selected_engine": "ollama",
-                            "fallback_used": True,
-                            "reason": str(exc),
-                        },
+                    failed_prov = getattr(exc, "provider", "") or resolve_cloud_provider(target_model)[0]
+                    cloud_cands = self._eligible_cloud_candidates(
+                        safe_messages,
+                        exclude_provider=failed_prov,
+                        exclude_model=target_model,
+                        route_key=route_key,
+                        task_type=task_type,
                     )
-                    async for c in _iter_local_with_404_fallback(eng, target_model, allow_fallback=True):
-                        yield c
+                    recovered = False
+                    for cand_model in cloud_cands:
+                        try:
+                            self._bump_perf("model_calls", 1)
+                            self._bump_perf("fallbacks", 1)
+                            self._bump_perf("retries", 1)
+                            target_model = cand_model
+                            stream_fallback_used = True
+                            self._emit(
+                                EventType.MODEL_ROUTED,
+                                {
+                                    "selected_model": cand_model,
+                                    "selected_engine": "cloud",
+                                    "fallback_used": True,
+                                    "reason": str(exc),
+                                },
+                            )
+                            async for c in eng.stream_full(
+                                safe_messages,
+                                model=cand_model,
+                                temperature=temperature,
+                                max_tokens=eff_max_tokens,
+                                tools=tools,
+                                **call_kwargs,
+                            ):
+                                yield c
+                            recovered = True
+                            break
+                        except (EngineConnectionError, MissingCredentialError):
+                            self._bump_perf("api_failures", 1)
+                    if not recovered:
+                        eng = self._get_or_create_engine("ollama")
+                        target_model = self._config.intelligence.fallback_model
+                        stream_fallback_used = True
+                        execution_device = "gpu"
+                        self._bump_perf("model_calls", 1)
+                        self._bump_perf("fallbacks", 1)
+                        self._bump_perf("retries", 1)
+                        self._emit(
+                            EventType.MODEL_ROUTED,
+                            {
+                                "selected_model": target_model,
+                                "selected_engine": "ollama",
+                                "fallback_used": True,
+                                "reason": str(exc),
+                            },
+                        )
+                        async for c in _iter_local_with_404_fallback(eng, target_model, allow_fallback=True):
+                            yield c
                 else:
                     raise
 
@@ -848,15 +1396,15 @@ class InferencePipeline:
                 last_token_at = now
                 accumulated += chunk.content
 
-                if chunk.finish_reason is None and len(accumulated) > holdback_chars:
-                    safe_window = accumulated[:-holdback_chars]
-                    inspected_window = self._guardrails.inspect_output(safe_window)
+                if chunk.finish_reason is None:
+                    partial_match = _PARTIAL_SECRET_RE.search(accumulated)
+                    hold = len(partial_match.group(0)) if partial_match else 0
+                    safe_window = accumulated[:-hold] if hold else accumulated
+                    inspected_window = self._guardrails.inspect_output(safe_window) if safe_window else ""
                     delta = inspected_window[emitted_len:] if len(inspected_window) > emitted_len else ""
                     emitted_len += len(delta)
-                    accumulated = inspected_window + accumulated[-holdback_chars:]
+                    accumulated = inspected_window + (accumulated[-hold:] if hold else "")
                     chunk.content = delta
-                elif chunk.finish_reason is None:
-                    chunk.content = ""
 
             if chunk.usage:
                 last_usage = chunk.usage
@@ -883,6 +1431,13 @@ class InferencePipeline:
                     is_streaming=True,
                     itl_samples_ms=itl_samples_ms,
                 )
+                self._record_latency_perf(
+                    latency_s=elapsed,
+                    ttft_s=ttft,
+                    tps=float(telemetry.get("throughput_tok_per_sec") or 0.0),
+                    context_tokens=opt_ctx.optimized_tokens,
+                    compressed_turns=opt_ctx.compressed_turns,
+                )
                 telemetry["fallback_used"] = stream_fallback_used
                 telemetry["cpu_fallback_used"] = stream_cpu_fallback
                 telemetry["execution_device"] = execution_device
@@ -891,6 +1446,12 @@ class InferencePipeline:
                     if eng.engine_id == "cloud"
                     else eng.engine_id
                 )
+                telemetry["context_tokens"] = opt_ctx.optimized_tokens
+                telemetry["original_context_tokens"] = opt_ctx.original_tokens
+                telemetry["compressed_turns"] = opt_ctx.compressed_turns
+                telemetry["response_style"] = eff_style
+                if call_kwargs.get("reasoning_effort"):
+                    telemetry["thinking_level"] = str(call_kwargs["reasoning_effort"])
                 chunk.metadata["telemetry"] = telemetry
                 chunk.metadata["fallback_used"] = stream_fallback_used
                 chunk.metadata["cpu_fallback_used"] = stream_cpu_fallback

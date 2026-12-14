@@ -7,6 +7,7 @@ import os
 from typing import Annotated, Any
 
 from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
+from fastapi.responses import StreamingResponse
 
 from jarvis.api.middleware import request_timezone
 from jarvis.api.schemas import (
@@ -460,6 +461,29 @@ def create_ops_router(container: RuntimeContainer) -> APIRouter:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @router.post("/v1/speech/tts/stream")
+    def speech_tts_stream(req: TTSRequest) -> StreamingResponse:
+        if container.voice_controller is None:
+            raise HTTPException(status_code=503, detail="Voice controller unavailable.")
+        try:
+            chunks = container.voice_controller.synthesize_speech_chunks(
+                req.text,
+                backend=req.backend or None,
+                voice=None if req.voice == "default" else req.voice,
+                speed=req.speed,
+            )
+        except OfflineModeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+        def _sse_audio():
+            for ch in chunks:
+                yield f"data: {json.dumps(ch)}\n\n"
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(_sse_audio(), media_type="text/event-stream")
 
     @router.get("/v1/voice/status")
     def voice_status() -> dict[str, Any]:

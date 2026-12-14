@@ -5,6 +5,7 @@ import type {
   AutonomousTask,
   BookmarkItem,
   BoundaryReport,
+  CollaborationRun,
   ConnectorItem,
   DesktopFileMatch,
   DesktopMetrics,
@@ -41,6 +42,7 @@ import type {
   SessionDetail,
   SessionSummary,
   SkillItem,
+  SpecialistAgentItem,
   SystemInfo,
   TelemetryStats,
   TelemetrySummary,
@@ -135,8 +137,25 @@ export const jarvisApi = {
     fallback_model?: string;
     cloud_consent?: Record<string, boolean>;
   }) => requestJson<RuntimeStatus>("/v1/runtime/mode", { method: "POST", body: JSON.stringify(body) }),
-  updateRouter: (body: { task_routes?: Record<string, string>; per_agent_models?: Record<string, string> }) =>
-    requestJson<RuntimeStatus>("/v1/runtime/router", { method: "POST", body: JSON.stringify(body) }),
+  updateRouter: (body: {
+    task_routes?: Record<string, string>;
+    per_agent_models?: Record<string, string>;
+    route_fallbacks?: Record<string, string[]>;
+    route_reasoning?: Record<string, string>;
+    provider_priority?: string[];
+    routing_mode?: "auto" | "manual";
+    short_response_mode?: boolean;
+    response_style?: "brief" | "normal" | "detailed";
+    fast_response_mode?: boolean;
+    context_max_tokens?: number;
+    reasoning_effort?: string;
+  }) => requestJson<RuntimeStatus>("/v1/runtime/router", { method: "POST", body: JSON.stringify(body) }),
+  performanceStats: () =>
+    requestJson<{
+      pipeline: Record<string, number>;
+      usage: Record<string, unknown>;
+      project_cache?: Record<string, number>;
+    }>("/v1/performance"),
   previewRoute: (body: {
     prompt: string;
     model?: string;
@@ -169,14 +188,19 @@ export const jarvisApi = {
       method: "POST",
       body: JSON.stringify({ api_key: apiKey }),
     }),
-  testProvider: (id: string) =>
+  testProvider: (id: string, testModel?: string) =>
     requestJson<{
       ok: boolean;
       provider_id: string;
       blocked_offline: boolean;
       models: string[];
+      model_verified?: boolean | null;
+      verified_model?: string;
       message: string;
-    }>(`/v1/providers/${id}/test`, { method: "POST" }),
+    }>(`/v1/providers/${id}/test`, {
+      method: "POST",
+      ...(testModel ? { body: JSON.stringify({ test_model: testModel }) } : {}),
+    }),
   discoverProvider: (id: string) =>
     requestJson<{ provider_id: string; models: Array<Record<string, unknown>>; count: number }>(
       `/v1/providers/${id}/discover`,
@@ -360,6 +384,8 @@ export const jarvisApi = {
       max_tokens?: number;
       task_type?: string;
       model_override?: boolean;
+      response_style?: "brief" | "normal" | "detailed";
+      background?: boolean;
     },
     handlers: {
       onToken: (delta: string) => void;
@@ -984,6 +1010,7 @@ export const jarvisApi = {
     max_retries?: number;
     require_approval?: boolean;
     auto_run?: boolean;
+    background?: boolean;
   }) =>
     requestJson<AutonomousTask>("/v1/orchestrator/tasks", {
       method: "POST",
@@ -1017,5 +1044,31 @@ export const jarvisApi = {
     requestJson<Record<string, unknown>>("/v1/diagnostics/recover", {
       method: "POST",
       body: JSON.stringify({ action, target, approved_id: approvedId }),
+    }),
+  specialists: () =>
+    requestJson<{
+      specialists: SpecialistAgentItem[];
+      total: number;
+      categories: Record<string, number>;
+    }>("/v1/specialists"),
+  updateSpecialistAssignment: (
+    agentId: string,
+    body: { model?: string; provider?: string; fallback_models?: string[] }
+  ) =>
+    requestJson<SpecialistAgentItem>(`/v1/specialists/${encodeURIComponent(agentId)}/assignment`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  collaborations: () => requestJson<{ runs: CollaborationRun[] }>("/v1/agents/collaborate"),
+  runCollaboration: (body: {
+    goal: string;
+    workflow?: string;
+    agent_ids?: string[];
+    max_parallel?: number;
+    use_cache?: boolean;
+  }) =>
+    requestJson<CollaborationRun>("/v1/agents/collaborate", {
+      method: "POST",
+      body: JSON.stringify(body),
     }),
 };

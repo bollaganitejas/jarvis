@@ -117,7 +117,7 @@ def test_voice_intent_safety_confirmation_and_shell_blocking() -> None:
     assert i1.intent == "navigate" and i1.route == "/memory" and not i1.sensitive
 
     i2 = parse_voice_intent("Hey Jarvis, switch to Gemini.")
-    assert i2.intent == "switch_model" and i2.model == "google/gemini-2.5-flash"
+    assert i2.intent == "switch_model" and i2.model == "google/gemini-4-hydrogen"
 
     i3 = parse_voice_intent("Hey Jarvis, activate offline mode.")
     assert i3.intent == "mode_offline" and i3.offline_only is True

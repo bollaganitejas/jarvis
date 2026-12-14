@@ -19,12 +19,14 @@ from jarvis.api.middleware import authenticate_websocket
 from jarvis.api.schemas import (
     AgentMessageRequest,
     ChannelBindRequest,
+    CollaborateRequest,
     ManagedAgentCreateRequest,
     ManagedAgentUpdateRequest,
     OrchestratorControlsRequest,
     OrchestratorTaskApproveRequest,
     OrchestratorTaskCancelRequest,
     OrchestratorTaskCreateRequest,
+    SpecialistAssignmentRequest,
     TaskCreateRequest,
     TaskUpdateRequest,
     ToolCredentialRequest,
@@ -357,7 +359,9 @@ def create_agents_router(container: RuntimeContainer) -> APIRouter:
                 require_approval=req.require_approval,
                 auto_plan=True,
             )
-            if req.auto_run:
+            if req.background:
+                task = orch.start_task_background(task["id"])
+            elif req.auto_run:
                 task = orch.run_task(task["id"], wait_for_slot=True)
             return task
         except ValueError as exc:
@@ -416,5 +420,66 @@ def create_agents_router(container: RuntimeContainer) -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except OrchestratorError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    # 29 Specialist Agents & Multi-Agent Collaboration Endpoints ---------------
+    def _coord():
+        coord = getattr(container, "specialist_coordinator", None)
+        if coord is None:
+            raise HTTPException(status_code=503, detail="Specialist coordinator not initialized.")
+        return coord
+
+    @router.get("/v1/specialists")
+    def list_specialists() -> dict[str, Any]:
+        items = _coord().list_specialists()
+        by_cat: dict[str, int] = {}
+        for item in items:
+            by_cat[item["category"]] = by_cat.get(item["category"], 0) + 1
+        return {
+            "specialists": items,
+            "total": len(items),
+            "categories": by_cat,
+        }
+
+    @router.get("/v1/specialists/{agent_id}")
+    def get_specialist(agent_id: str) -> dict[str, Any]:
+        item = _coord().get_specialist(agent_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail=f"Specialist '{agent_id}' not found.")
+        return item
+
+    @router.post("/v1/specialists/{agent_id}/assignment")
+    def update_specialist_assignment(agent_id: str, req: SpecialistAssignmentRequest) -> dict[str, Any]:
+        try:
+            return _coord().update_assignment(
+                agent_id,
+                model=req.model,
+                provider=req.provider,
+                fallback_models=req.fallback_models,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/v1/agents/collaborate")
+    def list_collaborations() -> dict[str, Any]:
+        return {"runs": _coord().list_runs()}
+
+    @router.post("/v1/agents/collaborate")
+    def run_collaboration(req: CollaborateRequest) -> dict[str, Any]:
+        try:
+            return _coord().run_collaboration(
+                req.goal,
+                workflow=req.workflow,
+                agent_ids=req.agent_ids,
+                max_parallel=req.max_parallel,
+                use_cache=req.use_cache,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @router.post("/v1/agents/collaborate/{run_id}/cancel")
+    def cancel_collaboration(run_id: str) -> dict[str, Any]:
+        return {"run_id": run_id, "cancelled": _coord().cancel_run(run_id)}
 
     return router

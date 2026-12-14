@@ -22,16 +22,30 @@ _SECURITY_RE = re.compile(
     r"\b(vuln\w*|cve-\d+|owasp|sqli|xss|csrf|ssrf|rce|pentest|smart\s+contract|solidity|reentrancy|firmware|iot|iam\s+policy|audit\s+code|exploit)\b",
     re.IGNORECASE,
 )
+_CODE_REVIEW_RE = re.compile(r"\b(code\s+review|review\s+this|pull\s+request|pr\s+review)\b", re.IGNORECASE)
+_DEBUG_RE = re.compile(r"\b(debug\w*|traceback|stack\s+trace|exception|diagnose\s+crash)\b", re.IGNORECASE)
+_VISION_RE = re.compile(r"\b(screenshot|image|diagram|visual|ui\s+bug|screen\s+capture)\b", re.IGNORECASE)
+_PDF_RE = re.compile(r"\b(\.pdf|pdf\b)\b", re.IGNORECASE)
+_DOC_ANALYSIS_RE = re.compile(
+    r"\b(document\s+analysis|summarize\s+doc|contract|specification|policy\s+doc)\b", re.IGNORECASE
+)
+_PLAN_RE = re.compile(r"\b(plan|roadmap|decompose|milestone|strategy|step-by-step)\b", re.IGNORECASE)
+_DEEP_RESEARCH_RE = re.compile(
+    r"\b(deep\s+research|comprehensive\s+report|literature\s+review|multi-hop)\b", re.IGNORECASE
+)
+_KNOWLEDGE_RE = re.compile(
+    r"\b(knowledge\s+base|remember|bookmark|my\s+notes|saved\s+link|rag)\b", re.IGNORECASE
+)
 _CLASSIFY_RE = re.compile(
-    r"\b(classify|categorize|label|triage|sentiment|intent|tag\s+this|yes\s+or\s+no)\b",
+    r"\b(classify|categorize|label|triage|sentiment|intent|tag\s+this|yes\s+or\s+no|extract)\b",
     re.IGNORECASE,
 )
 _CODING_RE = re.compile(
-    r"(```|\bdef\s+\w+|\bclass\s+\w+|\bimport\s+\w+|traceback|stack\s+trace|sql\b|regex|refactor)",
+    r"(```|\bdef\s+\w+|\bclass\s+\w+|\bimport\s+\w+|sql\b|regex|refactor|python|typescript|rust|function)",
     re.IGNORECASE,
 )
 _REASONING_RE = re.compile(
-    r"\b(compare|analyze|analyse|architect|prove|derive|synthesize|trade-?off|evaluate|debug)\b",
+    r"\b(compare|analyze|analyse|architect|prove|derive|synthesize|trade-?off|evaluate)\b",
     re.IGNORECASE,
 )
 _RESEARCH_RE = re.compile(
@@ -41,7 +55,7 @@ _RESEARCH_RE = re.compile(
 
 
 def analyze_query_complexity(query: str, *, history_len: int = 0) -> RoutingContext:
-    """Estimate query complexity tier (`simple`/`moderate`/`complex`) and class."""
+    """Estimate query complexity tier (`simple`/`moderate`/`complex`) and one of 16 route classes."""
     text = query.strip()
     words = len(text.split())
     score = min(0.45, words / 180.0)
@@ -50,12 +64,36 @@ def analyze_query_complexity(query: str, *, history_len: int = 0) -> RoutingCont
     if _SECURITY_RE.search(text):
         query_class = "security_research"
         score += 0.35
+    elif _VISION_RE.search(text):
+        query_class = "vision"
+        score += 0.25
+    elif _DEBUG_RE.search(text):
+        query_class = "debugging"
+        score += 0.35
+    elif _CODE_REVIEW_RE.search(text):
+        query_class = "code_review"
+        score += 0.35
+    elif _DEEP_RESEARCH_RE.search(text):
+        query_class = "deep_research"
+        score += 0.45
+    elif _PDF_RE.search(text):
+        query_class = "pdf_analysis"
+        score += 0.25
+    elif _DOC_ANALYSIS_RE.search(text):
+        query_class = "document_analysis"
+        score += 0.3
     elif _CODING_RE.search(text):
         query_class = "coding"
         score += 0.3
+    elif _PLAN_RE.search(text):
+        query_class = "planning"
+        score += 0.35
     elif _RESEARCH_RE.search(text):
         query_class = "research"
         score += 0.3
+    elif _KNOWLEDGE_RE.search(text):
+        query_class = "knowledge_retrieval"
+        score += 0.15
     elif _CLASSIFY_RE.search(text) and words <= 40:
         query_class = "classification"
     reasoning_hits = _REASONING_RE.findall(text)
@@ -473,3 +511,44 @@ def ensure_builtin_policies() -> None:
     RouterPolicyRegistry.register_value("heuristic", HeuristicRouter)
     RouterPolicyRegistry.register_value("bandit", BanditRouterPolicy)
     RouterPolicyRegistry.register_value("trace_driven", TraceDrivenRouterPolicy)
+
+
+_GREETING_FAST_RE = re.compile(
+    r"^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|thanks|thank\s+you)(?:\s+jarvis)?[\s!.?]*$",
+    re.IGNORECASE,
+)
+_OPEN_APP_FAST_RE = re.compile(
+    r"^(?:please\s+)?(?:open|launch|start)\s+(vs\s*code|vscode|notepad|calculator|calc|terminal|powershell|explorer|paint|cmd)[\s!.?]*$",
+    re.IGNORECASE,
+)
+_SYS_INFO_FAST_RE = re.compile(
+    r"^(?:please\s+)?(?:check\s+(?:my\s+)?(?:cpu|ram|memory|gpu|vram|disk|system\s+info|system\s+health)|"
+    r"how\s+much\s+(?:ram|memory|vram|disk)\s+is\s+(?:free|available)|computer\s+performance)[\s!.?]*$",
+    re.IGNORECASE,
+)
+_NOTES_SEARCH_FAST_RE = re.compile(
+    r"^(?:please\s+)?(?:search|find)\s+(?:my\s+)?notes(?:\s+(?:for|about|on))?\s+(.+?)[\s!.?]*$",
+    re.IGNORECASE,
+)
+
+
+def classify_fast_local_command(text: str) -> dict[str, str] | None:
+    """Detect simple deterministic commands eligible for immediate zero-LLM local execution."""
+    clean = " ".join((text or "").strip().split())
+    if not clean or len(clean) > 120:
+        return None
+    if _GREETING_FAST_RE.match(clean):
+        return {"kind": "greeting", "text": clean}
+    m_app = _OPEN_APP_FAST_RE.match(clean)
+    if m_app:
+        raw_app = m_app.group(1).lower().replace(" ", "")
+        canonical = (
+            "vscode" if raw_app in {"vscode", "vs code"} else ("calculator" if raw_app == "calc" else raw_app)
+        )
+        return {"kind": "open_app", "app": canonical}
+    if _SYS_INFO_FAST_RE.match(clean):
+        return {"kind": "system_metrics"}
+    m_notes = _NOTES_SEARCH_FAST_RE.match(clean)
+    if m_notes:
+        return {"kind": "notes_search", "query": m_notes.group(1).strip()}
+    return None

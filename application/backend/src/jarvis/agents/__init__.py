@@ -23,8 +23,18 @@ from jarvis.agents.hybrid import (
     ToolOrchestraAgent,
 )
 from jarvis.agents.manager import AgentExecutor, AgentManager, AgentScheduler, ensure_builtin_agents
+from jarvis.agents.specialists import (
+    SPECIALIST_SPECS,
+    SPECIALISTS_BY_ID,
+    SpecialistAgent,
+    SpecialistCoordinator,
+    SpecialistSpec,
+    register_specialist_agents,
+)
 
 __all__ = [
+    "SPECIALIST_SPECS",
+    "SPECIALISTS_BY_ID",
     "AdvisorsAgent",
     "AgentExecutor",
     "AgentManager",
@@ -47,6 +57,10 @@ __all__ = [
     "ResearchLoopAgent",
     "SimpleAgent",
     "SkillOrchestraAgent",
+    "SpecialistAgent",
+    "SpecialistCoordinator",
+    "SpecialistSpec",
     "ToolOrchestraAgent",
     "ensure_builtin_agents",
+    "register_specialist_agents",
 ]

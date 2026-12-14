@@ -14,6 +14,103 @@ from jarvis.core.hardware import detect_hardware, recommend_engine, recommend_mo
 from jarvis.core.paths import get_components_dir, get_config_path, get_jarvis_home
 from jarvis.core.types import HardwareInfo
 
+SUPPORTED_PROVIDERS: tuple[str, ...] = ("google", "openai", "anthropic", "ollama")
+DEFAULT_PROVIDER_PRIORITY: tuple[str, ...] = ("google", "openai", "anthropic", "ollama")
+
+DEFAULT_TASK_ROUTES: dict[str, str] = {
+    "general": "google/gemini-4-hydrogen",
+    "coding": "qwen2.5-coder:3b",
+    "complex": "google/gemini-4-neon",
+    "classification": "google/gemini-4-hydrogen",
+    "voice": "qwen3.5:2b",
+    "research": "google/gemini-4-neon",
+    "deep_research": "google/gemini-4-neon",
+    "document_analysis": "google/gemini-4-neon",
+    "pdf_analysis": "google/gemini-4-hydrogen",
+    "planning": "google/gemini-4-neon",
+    "agent_workers": "google/gemini-4-hydrogen",
+    "code_review": "google/gemini-4-neon",
+    "debugging": "google/gemini-4-neon",
+    "vision": "openai/gpt-6.1-terra",
+    "security_research": "google/gemini-4-neon",
+    "knowledge_retrieval": "qwen3.5:2b",
+}
+
+DEFAULT_ROUTE_FALLBACKS: dict[str, list[str]] = {
+    "general": [
+        "google/gemini-4-hydrogen",
+        "openai/gpt-6.2-sol",
+        "anthropic/claude-sonnet-5-5",
+        "qwen3.5:2b",
+    ],
+    "coding": [
+        "qwen2.5-coder:3b",
+        "google/gemini-4-hydrogen",
+        "openai/gpt-6.2-sol",
+        "anthropic/claude-sonnet-5-5",
+        "qwen3.5:2b",
+    ],
+    "complex": ["google/gemini-4-neon", "openai/gpt-6.3-astra", "anthropic/claude-opus-5-5", "qwen3.5:2b"],
+    "classification": [
+        "google/gemini-4-hydrogen",
+        "openai/gpt-6-luna",
+        "anthropic/claude-haiku-5-5",
+        "qwen3.5:2b",
+    ],
+    "voice": ["qwen3.5:2b", "google/gemini-4-hydrogen", "openai/gpt-6-luna"],
+    "research": ["google/gemini-4-neon", "openai/gpt-6.3-astra", "anthropic/claude-sonnet-5-5", "qwen3.5:2b"],
+    "deep_research": [
+        "google/gemini-4-neon",
+        "openai/gpt-6.3-astra",
+        "anthropic/claude-opus-5-5",
+        "qwen3.5:2b",
+    ],
+    "document_analysis": [
+        "google/gemini-4-neon",
+        "openai/gpt-6.2-sol",
+        "anthropic/claude-sonnet-5-5",
+        "qwen3.5:2b",
+    ],
+    "pdf_analysis": [
+        "google/gemini-4-hydrogen",
+        "openai/gpt-6.2-sol",
+        "anthropic/claude-sonnet-5-5",
+        "qwen3.5:2b",
+    ],
+    "planning": ["google/gemini-4-neon", "openai/gpt-6.3-astra", "anthropic/claude-opus-5-5", "qwen3.5:2b"],
+    "agent_workers": [
+        "google/gemini-4-hydrogen",
+        "openai/gpt-6.2-sol",
+        "anthropic/claude-sonnet-5-5",
+        "qwen3.5:2b",
+    ],
+    "code_review": [
+        "google/gemini-4-neon",
+        "openai/gpt-6.3-astra",
+        "anthropic/claude-sonnet-5-5",
+        "qwen2.5-coder:3b",
+    ],
+    "debugging": [
+        "google/gemini-4-neon",
+        "openai/gpt-6.2-sol",
+        "anthropic/claude-sonnet-4-6",
+        "qwen2.5-coder:3b",
+    ],
+    "vision": [
+        "openai/gpt-6.1-terra",
+        "google/gemini-4-hydrogen",
+        "anthropic/claude-sonnet-5-5",
+        "gemma3:4b",
+    ],
+    "security_research": [
+        "google/gemini-4-neon",
+        "openai/gpt-6.3-astra",
+        "anthropic/claude-opus-5-5",
+        "qwen3.5:2b",
+    ],
+    "knowledge_retrieval": ["qwen3.5:2b", "google/gemini-4-hydrogen", "openai/gpt-6-luna"],
+}
+
 
 class IntelligenceConfig(BaseModel):
     default_model: str = "qwen2.5:3b"
@@ -22,33 +119,30 @@ class IntelligenceConfig(BaseModel):
     offline_only: bool = False
     auto_fallback_local: bool = True
     fallback_model: str = "qwen2.5:3b"
+    routing_mode: Literal["auto", "manual"] = "auto"
+    short_response_mode: bool = False
+    response_style: Literal["brief", "normal", "detailed"] = "normal"
+    fast_response_mode: bool = True
+    context_max_tokens: int = 6000
+    reasoning_effort: str = ""
+    provider_priority: list[str] = Field(default_factory=lambda: list(DEFAULT_PROVIDER_PRIORITY))
     cloud_consent_history: bool = False
     cloud_consent_documents: bool = False
     cloud_consent_source_code: bool = False
     enabled_providers: dict[str, bool] = Field(
         default_factory=lambda: {
-            "ollama": True,
             "google": True,
-            "anthropic": False,
             "openai": True,
-            "openrouter": True,
-            "deepseek": False,
-            "minimax": False,
-            "nim": False,
+            "anthropic": False,
+            "ollama": True,
         }
     )
     per_agent_models: dict[str, str] = Field(default_factory=dict)
-    task_routes: dict[str, str] = Field(
-        default_factory=lambda: {
-            "general": "qwen2.5:3b",
-            "classification": "qwen2.5:3b",
-            "voice": "qwen2.5:3b",
-            "coding": "qwen2.5-coder:3b",
-            "complex": "google/gemini-2.5-flash",
-            "research": "google/gemini-2.5-flash",
-            "security_research": "google/gemini-2.5-pro",
-        }
+    task_routes: dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_TASK_ROUTES))
+    route_fallbacks: dict[str, list[str]] = Field(
+        default_factory=lambda: {k: list(v) for k, v in DEFAULT_ROUTE_FALLBACKS.items()}
     )
+    route_reasoning: dict[str, str] = Field(default_factory=dict)
 
 
 class EngineConfig(BaseModel):
@@ -173,7 +267,7 @@ class DigestConfig(BaseModel):
 
 
 class LearningConfig(BaseModel):
-    routing_policy: Literal["heuristic", "bandit", "trace_driven", "sft"] = "heuristic"
+    routing_policy: Literal["heuristic", "bandit", "trace_driven", "sft", "task"] = "heuristic"
     agent_policy: str = "trace_driven"
     auto_optimize_skills: bool = False
     min_traces_per_skill: int = 20

@@ -25,6 +25,8 @@ class ChatCompletionRequest(BaseModel):
     tools: list[str] | None = None
     task_type: str | None = None
     model_override: bool = False
+    response_style: str | None = None
+    background: bool = False
 
 
 class ModelActionRequest(BaseModel):
@@ -210,6 +212,19 @@ class RuntimeModeRequest(BaseModel):
 class RouterUpdateRequest(BaseModel):
     task_routes: dict[str, str] | None = None
     per_agent_models: dict[str, str] | None = None
+    route_fallbacks: dict[str, list[str]] | None = None
+    route_reasoning: dict[str, str] | None = None
+    provider_priority: list[str] | None = None
+    routing_mode: str | None = None
+    short_response_mode: bool | None = None
+    response_style: str | None = None
+    fast_response_mode: bool | None = None
+    context_max_tokens: int | None = None
+    reasoning_effort: str | None = None
+
+
+class ProviderTestRequest(BaseModel):
+    test_model: str | None = None
 
 
 class RoutePreviewRequest(BaseModel):
@@ -544,6 +559,7 @@ class OrchestratorTaskCreateRequest(BaseModel):
     max_retries: int = Field(default=1, ge=0, le=5)
     require_approval: bool = False
     auto_run: bool = False
+    background: bool = False
 
 
 class OrchestratorTaskApproveRequest(BaseModel):
@@ -562,3 +578,17 @@ class OrchestratorControlsRequest(BaseModel):
     reason: str = ""
     notes: str = ""
     max_concurrent_tasks: int | None = Field(default=None, ge=1, le=4)
+
+
+class SpecialistAssignmentRequest(BaseModel):
+    model: str | None = None
+    provider: str | None = None
+    fallback_models: list[str] | None = None
+
+
+class CollaborateRequest(BaseModel):
+    goal: str = Field(..., min_length=1)
+    workflow: str = "auto"
+    agent_ids: list[str] | None = None
+    max_parallel: int = Field(default=2, ge=1, le=2)
+    use_cache: bool = True

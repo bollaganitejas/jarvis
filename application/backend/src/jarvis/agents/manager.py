@@ -488,3 +488,7 @@ def ensure_builtin_agents() -> None:
     }
     for key, cls in mapping.items():
         AgentRegistry.register_value(key, cls)
+
+    from jarvis.agents.specialists import register_specialist_agents
+
+    register_specialist_agents()

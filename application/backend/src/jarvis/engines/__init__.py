@@ -10,6 +10,8 @@ from jarvis.engines.base import (
 from jarvis.engines.catalog import (
     BUILTIN_MODELS,
     LOCAL_PROBE_URLS,
+    SUPPORTED_CLOUD_PROVIDERS,
+    SUPPORTED_PROVIDERS,
     check_models_health,
     discover_running_engines,
     ensure_builtin_engines,
@@ -18,12 +20,19 @@ from jarvis.engines.catalog import (
     merge_discovered_models,
     register_builtin_models,
 )
-from jarvis.engines.cloud import AppleFMEngine, CloudEngine, NIMEngine, resolve_cloud_provider
+from jarvis.engines.cloud import (
+    AppleFMEngine,
+    CloudEngine,
+    CloudProviderError,
+    NIMEngine,
+    resolve_cloud_provider,
+)
 from jarvis.engines.connectivity import ConnectivityService
 from jarvis.engines.ollama import OllamaEngine, strip_qwen_think_tags
 from jarvis.engines.openai_compat import OpenAICompatEngine
 from jarvis.engines.pipeline import BudgetExceededError, InferencePipeline
 from jarvis.engines.provider_discovery import (
+    PROVIDER_HEALTH,
     PROVIDER_METADATA,
     check_provider_connection,
     discover_gemini_models,
@@ -46,10 +55,15 @@ from jarvis.engines.routing import (
 __all__ = [
     "BUILTIN_MODELS",
     "LOCAL_PROBE_URLS",
+    "PROVIDER_HEALTH",
+    "PROVIDER_METADATA",
+    "SUPPORTED_CLOUD_PROVIDERS",
+    "SUPPORTED_PROVIDERS",
     "AppleFMEngine",
     "BanditRouterPolicy",
     "BudgetExceededError",
     "CloudEngine",
+    "CloudProviderError",
     "ConnectivityService",
     "EngineConnectionError",
     "EngineContextLengthError",

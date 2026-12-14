@@ -56,6 +56,7 @@ class RuntimeContainer:
         self.sync_engine: Any = None
         self.hybrid_search: Any = None
         self.knowledge_service: Any = None
+        self.project_cache: Any = None
         self.desktop_service: Any = None
         self.session_store: Any = None
         self.tool_executor: Any = None
@@ -71,6 +72,7 @@ class RuntimeContainer:
         self.security_research: Any = None
         self.pipeline: Any = None
         self.agent_manager: Any = None
+        self.specialist_coordinator: Any = None
         self.agent_executor: Any = None
         self.agent_scheduler: Any = None
         self.task_scheduler: Any = None

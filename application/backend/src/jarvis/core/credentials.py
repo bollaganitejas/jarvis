@@ -17,14 +17,12 @@ TOOL_CREDENTIALS: dict[str, tuple[str, ...]] = {
     "text_to_speech": ("CARTESIA_API_KEY", "ELEVENLABS_API_KEY"),
 }
 
+PRIMARY_CLOUD_PROVIDERS: tuple[str, ...] = ("google", "openai", "anthropic")
+
 CLOUD_KEY_ENV_MAP: dict[str, tuple[str, ...]] = {
+    "google": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
     "openai": ("OPENAI_API_KEY",),
     "anthropic": ("ANTHROPIC_API_KEY",),
-    "google": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
-    "openrouter": ("OPENROUTER_API_KEY",),
-    "deepseek": ("DEEPSEEK_API_KEY",),
-    "minimax": ("MINIMAX_API_KEY",),
-    "nim": ("NIM_API_KEY",),
 }
 
 

@@ -110,6 +110,14 @@ class ModelSpec:
     input_cost_per_1m: float = 0.0
     output_cost_per_1m: float = 0.0
     tags: list[str] = field(default_factory=list)
+    display_name: str = ""
+    legacy: bool = False
+    supports_reasoning_effort: bool = False
+    reasoning_efforts: tuple[str, ...] = ()
+    max_tokens_param: str = "max_tokens"
+    supports_temperature: bool = True
+    recommended_roles: tuple[str, ...] = ()
+    status_note: str = ""
 
 
 @dataclass(slots=True)

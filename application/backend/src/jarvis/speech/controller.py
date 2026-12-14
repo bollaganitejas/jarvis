@@ -149,6 +149,34 @@ def parse_voice_intent(transcript: str, wake_phrases: list[str] | tuple[str, ...
     if any(p in low for p in ("good morning", "morning jarvis")):
         return VoiceIntent(intent="morning_briefing", summary="Good morning.")
 
+    if re.match(
+        r"^(?:hi|hello|hey|good\s+(?:afternoon|evening)|thanks|thank\s+you)[\s!.?]*$",
+        low,
+    ):
+        return VoiceIntent(
+            intent="greeting_ack",
+            summary="Yes, sir. Jarvis is online and ready to assist.",
+        )
+
+    m_style = re.search(
+        r"\b(?:switch\s+to|set\s+(?:response\s+style|responses?)\s+(?:to\s+)?|use|be)\s*(brief|short|concise|normal|balanced|detailed|comprehensive)\b",
+        low,
+    )
+    if m_style:
+        raw_style = m_style.group(1)
+        norm_style = (
+            "brief"
+            if raw_style in {"brief", "short", "concise"}
+            else "detailed"
+            if raw_style in {"detailed", "comprehensive"}
+            else "normal"
+        )
+        return VoiceIntent(
+            intent="set_response_style",
+            summary=f"Switch response style to {norm_style}.",
+            plugin_args={"style": norm_style},
+        )
+
     if any(
         p in low
         for p in (
@@ -227,7 +255,9 @@ def parse_voice_intent(transcript: str, wake_phrases: list[str] | tuple[str, ...
 
     if "switch to gemini" in low or "use gemini" in low:
         return VoiceIntent(
-            intent="switch_model", summary="Switch active model to Gemini.", model="google/gemini-2.5-flash"
+            intent="switch_model",
+            summary="Switch active model to Gemini 4 Hydrogen.",
+            model="google/gemini-4-hydrogen",
         )
 
     if any(p in low for p in ("switch to local", "use local model", "use ollama", "switch to ollama")):
@@ -1088,6 +1118,29 @@ class VoiceController:
             "interrupted": interrupted,
         }
 
+    def synthesize_speech_chunks(
+        self,
+        text: str,
+        *,
+        backend: str | None = None,
+        voice: str | None = None,
+        speed: float | None = None,
+    ) -> list[dict[str, Any]]:
+        """Synthesize spoken audio incrementally per sentence for immediate first-audio playback."""
+        raw_parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", (text or "").strip()) if p.strip()]
+        if not raw_parts:
+            return []
+        chunks: list[dict[str, Any]] = []
+        for idx, part in enumerate(raw_parts):
+            res = self.synthesize_speech(part, backend=backend, voice=voice, speed=speed)
+            res["chunk_index"] = idx
+            res["total_chunks"] = len(raw_parts)
+            res["text"] = part
+            chunks.append(res)
+            if res.get("interrupted"):
+                break
+        return chunks
+
     def _queue_confirmation(self, intent: VoiceIntent) -> dict[str, Any]:
         if self._approvals is not None:
             req = self._approvals.request_approval(
@@ -1338,6 +1391,16 @@ class VoiceController:
 
         if intent.intent == "wake_ack":
             response_text = "Yes, I am listening. How may I assist you?"
+        elif intent.intent == "greeting_ack":
+            response_text = intent.summary
+        elif intent.intent == "set_response_style":
+            style_val = str(intent.plugin_args.get("style") or "normal")
+            if self._connectivity is not None:
+                data = self._connectivity.update_routing(response_style=style_val)
+            elif self._config is not None:
+                self._config.intelligence.response_style = style_val  # type: ignore[assignment]
+                data = {"response_style": style_val}
+            response_text = f"Understood. Switched Jarvis response style to {style_val}."
         elif intent.intent == "stop_speaking":
             data = self.interrupt()
             response_text = "Very well. Stopping speech."
@@ -1486,7 +1549,7 @@ class VoiceController:
             response_text = "Online mode enabled."
         elif intent.intent == "switch_model":
             if (
-                intent.model == "google/gemini-2.5-flash"
+                str(intent.model or "").startswith("google/")
                 and self._connectivity
                 and self._connectivity.offline_only
             ):

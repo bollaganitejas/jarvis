@@ -25,6 +25,9 @@ export function SpotlightModal() {
   const open = useAppStore((s) => s.spotlightOpen);
   const setOpen = useAppStore((s) => s.setSpotlightOpen);
   const selectedModel = useAppStore((s) => s.selectedModel);
+  const modelOverride = useAppStore((s) => s.modelOverride);
+  const modelManuallySelected = useAppStore((s) => s.modelManuallySelected);
+  const responseStyle = useAppStore((s) => s.responseStyle);
   const navigate = useNavigate();
 
   const [query, setQuery] = useState("");
@@ -57,7 +60,11 @@ export function SpotlightModal() {
     setAnswer("");
     try {
       await jarvisApi.streamChat(
-        { model: selectedModel, messages: [{ role: "user", content: clean }] },
+        {
+          ...(modelOverride || modelManuallySelected ? { model: selectedModel } : {}),
+          response_style: responseStyle,
+          messages: [{ role: "user", content: clean }],
+        },
         {
           onToken: (tok) => setAnswer((prev) => prev + tok),
           onError: (msg) => setAnswer(`Error: ${msg}`),

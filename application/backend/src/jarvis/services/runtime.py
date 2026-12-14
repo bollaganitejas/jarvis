@@ -9,6 +9,7 @@ from jarvis.agents import (
     AgentExecutor,
     AgentManager,
     AgentScheduler,
+    SpecialistCoordinator,
     ensure_builtin_agents,
 )
 from jarvis.agents.orchestrator import AutonomousTaskOrchestrator
@@ -38,6 +39,7 @@ from jarvis.memory import (
     KnowledgeGraphMemory,
     KnowledgeIntelligenceService,
     LocalFactStore,
+    ProjectIntelligenceCache,
     SQLiteFTSMemory,
     SyncEngine,
     UnifiedSessionStore,
@@ -125,6 +127,7 @@ def build_runtime(
     )
     container.sync_engine = SyncEngine(db_manager.knowledge, container.ingestion_pipeline, bus=container.bus)
     container.hybrid_search = HybridSearch(db_manager.knowledge)
+    container.project_cache = ProjectIntelligenceCache(db_manager.knowledge)
     container.session_store = UnifiedSessionStore(db_manager.core)
 
     # Skills & Tools & Prompts
@@ -203,8 +206,16 @@ def build_runtime(
 
     container.agent_factory = _build_agent
 
-    # Agents, Scheduler, Channels
+    # Agents, Specialists, Scheduler, Channels
     container.agent_manager = AgentManager(db_manager.core, bus=container.bus)
+    container.specialist_coordinator = SpecialistCoordinator(
+        config=resolved_cfg,
+        pipeline=container.pipeline,
+        connectivity=container.connectivity,
+        agent_factory=_build_agent,
+        project_cache=container.project_cache,
+        bus=container.bus,
+    )
     container.agent_executor = AgentExecutor(
         manager=container.agent_manager,
         agent_factory=_build_agent,

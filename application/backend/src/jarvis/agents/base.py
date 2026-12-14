@@ -118,6 +118,7 @@ class BaseAgent(ABC):
         final_content = ""
         pending_approval: dict[str, Any] | None = None
 
+        last_telemetry: dict[str, Any] = {}
         max_turns = max(1, context.max_turns)
         while turns < max_turns:
             turns += 1
@@ -130,7 +131,10 @@ class BaseAgent(ABC):
                     temperature=context.temperature,
                     max_tokens=context.max_tokens,
                     tools=schemas or None,
+                    task_type=context.metadata.get("task_route"),
+                    response_style=context.metadata.get("response_style"),
                 )
+                last_telemetry = res.get("telemetry") or last_telemetry
                 step_obj.output = {"content": str(res.get("content", ""))[:300]}
                 collector.trace.model = str(res.get("model") or collector.trace.model)
                 collector.trace.engine = str(res.get("engine") or collector.trace.engine)
@@ -216,14 +220,18 @@ class BaseAgent(ABC):
                 temperature=context.temperature,
                 max_tokens=context.max_tokens,
                 tools=None,
+                task_type=context.metadata.get("task_route"),
+                response_style=context.metadata.get("response_style"),
             )
+            last_telemetry = synth.get("telemetry") or last_telemetry
             final_content = str(synth.get("content") or "")
             turns += 1
 
+        total_toks = int(last_telemetry.get("total_tokens") or 0)
         trace = collector.finish(
             result=final_content,
             outcome="pending_approval" if pending_approval else "success",
-            total_tokens=0,
+            total_tokens=total_toks,
             messages=[{"role": m.role.value, "content": m.content} for m in messages],
         )
         if self.trace_store is not None:
@@ -241,6 +249,7 @@ class BaseAgent(ABC):
                 "trace_id": trace.trace_id,
                 "model": trace.model,
                 "engine": trace.engine,
+                "telemetry": last_telemetry,
                 "pending_approval": pending_approval,
                 "timestamp": time.time(),
             },

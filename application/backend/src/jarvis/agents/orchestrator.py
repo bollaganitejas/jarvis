@@ -96,6 +96,7 @@ class AutonomousTaskOrchestrator:
         self._cond = threading.Condition()
         self._active_task_ids: set[str] = set()
         self._cancel_requested: set[str] = set()
+        self._bg_threads: dict[str, threading.Thread] = {}
         self._step_verifier: Callable[[dict[str, Any], AgentResult], tuple[bool, str]] | None = None
 
         default_limit = max(1, min(4, int(max_concurrent_tasks)))
@@ -436,6 +437,33 @@ class AutonomousTaskOrchestrator:
             return self._execute_task_locked(task_id)
         finally:
             self._release_execution_slot(task_id)
+
+    def start_task_background(self, task_id: str) -> dict[str, Any]:
+        """Queue and start an autonomous task in a daemon worker without blocking the caller."""
+        task = self.get_task(task_id)
+        if task is None:
+            raise KeyError(f"Task '{task_id}' not found.")
+        self._assert_not_halted()
+        if not task.get("steps"):
+            task = self.plan_task(task_id)
+
+        def _worker() -> None:
+            try:
+                self.run_task(task_id, wait_for_slot=True, slot_timeout=120.0)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Background task %s ended with error: %s", task_id, exc)
+            finally:
+                with self._cond:
+                    self._bg_threads.pop(task_id, None)
+
+        th = threading.Thread(target=_worker, name=f"jarvis-task-{task_id}", daemon=True)
+        with self._cond:
+            self._bg_threads[task_id] = th
+        th.start()
+        latest = self.get_task(task_id) or task
+        latest["background"] = True
+        latest["acknowledged"] = True
+        return latest
 
     def resolve_approval(
         self,

@@ -39,6 +39,7 @@ interface AppState {
   selectedAgent: string;
   taskType: string;
   modelOverride: boolean;
+  responseStyle: "brief" | "normal" | "detailed";
   runtimeStatus: RuntimeStatus | null;
   voiceStatus: VoiceStatus | null;
   unreadNotifications: number;
@@ -61,6 +62,8 @@ interface AppState {
   setSelectedAgent: (agent: string) => void;
   setTaskType: (taskType: string) => void;
   setModelOverride: (override: boolean) => void;
+  setResponseStyle: (style: "brief" | "normal" | "detailed") => void;
+  stopStreaming: () => void;
   setSpotlightOpen: (open: boolean) => void;
   setMicListening: (listening: boolean) => void;
   setSpeakingNow: (speaking: boolean) => void;
@@ -91,6 +94,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectedAgent: "simple",
   taskType: "",
   modelOverride: false,
+  responseStyle: "normal",
   runtimeStatus: null,
   voiceStatus: null,
   unreadNotifications: 0,
@@ -125,6 +129,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   setSelectedAgent: (selectedAgent) => set({ selectedAgent }),
   setTaskType: (taskType) => set({ taskType }),
   setModelOverride: (modelOverride) => set({ modelOverride }),
+  setResponseStyle: (responseStyle) => {
+    set({ responseStyle });
+    void jarvisApi.updateRouter({ response_style: responseStyle }).catch(() => {});
+  },
+  stopStreaming: () => {
+    abortCtrl?.abort();
+    set({ streaming: false, activeStreamToken: null });
+  },
   setSpotlightOpen: (spotlightOpen) => set({ spotlightOpen }),
   setMicListening: (micListening) => set({ micListening }),
   setSpeakingNow: (speakingNow) => set({ speakingNow }),
@@ -175,7 +187,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         systemInfo: info,
         connected: true,
         selectedModel: resolvedModel,
-        ...(info.runtime_status ? { runtimeStatus: info.runtime_status } : {}),
+        ...(info.runtime_status
+          ? {
+              runtimeStatus: info.runtime_status,
+              ...(info.runtime_status.response_style
+                ? { responseStyle: info.runtime_status.response_style }
+                : {}),
+            }
+          : {}),
       });
     } catch {
       set({ connected: false });
@@ -263,13 +282,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
 
     try {
+      const stNow = get();
+      const useExplicitModel = stNow.modelOverride || stNow.modelManuallySelected;
       await jarvisApi.streamChat(
         {
-          model: get().selectedModel,
-          agent: get().selectedAgent,
-          session_id: get().sessionId,
-          ...(get().taskType ? { task_type: get().taskType } : {}),
-          model_override: get().modelOverride,
+          ...(useExplicitModel ? { model: stNow.selectedModel } : {}),
+          agent: stNow.selectedAgent,
+          session_id: stNow.sessionId,
+          ...(stNow.taskType ? { task_type: stNow.taskType } : {}),
+          model_override: stNow.modelOverride,
+          response_style: stNow.responseStyle,
           messages: history.map((m) => ({
             role: m.role,
             content: m.content,
@@ -338,11 +360,26 @@ export const useAppStore = create<AppState>((set, get) => ({
       );
     } catch (err) {
       if (get().activeStreamToken !== streamToken) return;
+      if (err instanceof DOMException && err.name === "AbortError") {
+        set((st) => ({
+          messages: st.messages.map((m) =>
+            m.id === asstId && !m.content ? { ...m, content: "[Response cancelled.]" } : m
+          ),
+        }));
+        return;
+      }
       const errMsg = err instanceof Error ? err.message : "Request failed";
       set((st) => ({
         lastError: errMsg,
         messages: st.messages.map((m) =>
-          m.id === asstId && !m.content ? { ...m, content: `Error: ${errMsg}` } : m
+          m.id === asstId
+            ? {
+                ...m,
+                content: m.content
+                  ? `${m.content}\n\n[Interrupted: ${errMsg}]`
+                  : `Error: ${errMsg}`,
+              }
+            : m
         ),
       }));
     } finally {

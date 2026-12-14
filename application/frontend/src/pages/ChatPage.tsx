@@ -40,6 +40,7 @@ export function ChatPage() {
   const [audioLevels, setAudioLevels] = useState<number[]>([]);
   const [voiceBanner, setVoiceBanner] = useState("");
   const [approvalBusy, setApprovalBusy] = useState<string | null>(null);
+  const [bgNotice, setBgNotice] = useState<{ taskId: string; status: string } | null>(null);
 
   const micRef = useRef<MicSession | null>(null);
   const stopAudioRef = useRef<(() => void) | null>(null);
@@ -53,6 +54,7 @@ export function ChatPage() {
   const selectedAgent = useAppStore((s) => s.selectedAgent);
   const taskType = useAppStore((s) => s.taskType);
   const modelOverride = useAppStore((s) => s.modelOverride);
+  const responseStyle = useAppStore((s) => s.responseStyle);
   const messages = useAppStore((s) => s.messages);
   const streaming = useAppStore((s) => s.streaming);
   const lastError = useAppStore((s) => s.lastError);
@@ -67,6 +69,8 @@ export function ChatPage() {
   const setSelectedAgent = useAppStore((s) => s.setSelectedAgent);
   const setTaskType = useAppStore((s) => s.setTaskType);
   const setModelOverride = useAppStore((s) => s.setModelOverride);
+  const setResponseStyle = useAppStore((s) => s.setResponseStyle);
+  const stopStreaming = useAppStore((s) => s.stopStreaming);
   const setMicListening = useAppStore((s) => s.setMicListening);
   const setSpeakingNow = useAppStore((s) => s.setSpeakingNow);
   const setActivityOpen = useAppStore((s) => s.setActivityOpen);
@@ -122,6 +126,25 @@ export function ChatPage() {
       };
       reader.readAsDataURL(file);
     });
+  };
+
+  const handleRunInBackground = async () => {
+    const prompt = input.trim();
+    if (!prompt) return;
+    setInput("");
+    try {
+      const task = await jarvisApi.createAutonomousTask({
+        goal: prompt,
+        preferred_agent: selectedAgent !== "simple" ? selectedAgent : "",
+        preferred_model: modelOverride ? selectedModel : "",
+        background: true,
+      });
+      setBgNotice({ taskId: task.id, status: task.status });
+      void loadHudFeeds();
+      void refreshNotifications();
+    } catch (e) {
+      setVoiceBanner(e instanceof Error ? e.message : "Failed to dispatch background task.");
+    }
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -423,16 +446,39 @@ export function ChatPage() {
                 />
                 Override
               </label>
+
+              <select
+                aria-label="Response style"
+                value={responseStyle}
+                onChange={(e) => setResponseStyle(e.target.value as "brief" | "normal" | "detailed")}
+                className="rounded-lg border border-cyan-500/25 bg-slate-950/90 px-2 py-1 text-xs text-slate-100 outline-none focus:border-cyan-400"
+              >
+                <option value="brief">Brief</option>
+                <option value="normal">Normal</option>
+                <option value="detailed">Detailed</option>
+              </select>
             </div>
 
-            <button
-              type="button"
-              onClick={clearMessages}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/25 px-2.5 py-1 text-xs text-slate-300 hover:border-rose-500/40 hover:text-rose-300"
-            >
-              {streaming ? <Square className="h-3.5 w-3.5" /> : <Trash2 className="h-3.5 w-3.5" />}
-              {streaming ? "Stop" : "Clear Chat"}
-            </button>
+            <div className="flex items-center gap-2">
+              {streaming && (
+                <button
+                  type="button"
+                  onClick={stopStreaming}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-500/25"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  Stop Stream
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={clearMessages}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/25 px-2.5 py-1 text-xs text-slate-300 hover:border-rose-500/40 hover:text-rose-300"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Clear Chat
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 space-y-3 overflow-y-auto p-4 min-h-48 max-h-[26rem]">
@@ -456,7 +502,7 @@ export function ChatPage() {
                     }`}
                   >
                     <div className="whitespace-pre-wrap break-words">
-                      {m.content || (streaming ? "Synthesizing response..." : "")}
+                      {m.content || (streaming ? "Thinking & streaming response..." : "")}
                     </div>
 
                     {m.toolCalls && m.toolCalls.length > 0 && (
@@ -497,6 +543,17 @@ export function ChatPage() {
                         )}
                         <span>· {m.telemetry.total_tokens ?? 0} tok</span>
                         <span>· {(m.telemetry.throughput_tok_per_sec ?? 0).toFixed(1)} tok/s</span>
+                        {typeof m.telemetry.ttft === "number" && (
+                          <span>· {Math.round(m.telemetry.ttft * 1000)} ms TTFT</span>
+                        )}
+                        {typeof m.telemetry.context_tokens === "number" && (
+                          <span>· ctx {m.telemetry.context_tokens}</span>
+                        )}
+                        {m.telemetry.thinking_level && (
+                          <span className="rounded bg-cyan-500/15 px-1.5 text-cyan-300">
+                            {m.telemetry.thinking_level}
+                          </span>
+                        )}
                       </div>
                     )}
                   </div>
@@ -518,35 +575,54 @@ export function ChatPage() {
                 ))}
               </div>
             )}
-            <div className="flex items-center gap-2">
-              <label
-                title="Attach image"
-                className="cursor-pointer rounded-xl border border-cyan-500/25 bg-slate-900/90 p-2.5 text-slate-400 hover:border-cyan-400/50 hover:text-cyan-300"
-              >
-                <ImagePlus className="h-4 w-4" />
+              {bgNotice && (
+                <div className="flex items-center justify-between rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 py-1.5 text-xs text-cyan-200">
+                  <span>
+                    Background task dispatched (ID: <span className="font-mono">{bgNotice.taskId}</span> · {bgNotice.status})
+                  </span>
+                  <Link to="/tasks" className="font-semibold underline">
+                    View Tasks
+                  </Link>
+                </div>
+              )}
+              <div className="flex items-center gap-2">
+                <label
+                  title="Attach image"
+                  className="cursor-pointer rounded-xl border border-cyan-500/25 bg-slate-900/90 p-2.5 text-slate-400 hover:border-cyan-400/50 hover:text-cyan-300"
+                >
+                  <ImagePlus className="h-4 w-4" />
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => handleImagePick(e.target.files)}
+                  />
+                </label>
                 <input
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  className="hidden"
-                  onChange={(e) => handleImagePick(e.target.files)}
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  placeholder="Enter command or query for J.A.R.V.I.S. (Ctrl+K Spotlight)..."
+                  className="flex-1 bg-transparent px-2 py-2 text-sm text-slate-100 placeholder:text-slate-500 outline-none"
                 />
-              </label>
-              <input
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder="Enter command or query for J.A.R.V.I.S. (Ctrl+K Spotlight)..."
-                className="flex-1 bg-transparent px-2 py-2 text-sm text-slate-100 placeholder:text-slate-500 outline-none"
-              />
-              <button
-                type="submit"
-                disabled={streaming || !input.trim()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 px-4 py-2 text-xs font-semibold text-white shadow-[0_0_16px_rgba(6,182,212,0.28)] transition hover:bg-cyan-500 disabled:opacity-50"
-              >
-                <Send className="h-3.5 w-3.5" />
-                Execute
-              </button>
-            </div>
+                <button
+                  type="button"
+                  disabled={!input.trim()}
+                  onClick={() => void handleRunInBackground()}
+                  title="Queue heavy task asynchronously without blocking chat"
+                  className="inline-flex items-center gap-1 rounded-xl border border-cyan-500/30 bg-slate-900/80 px-3 py-2 text-xs text-cyan-200 hover:border-cyan-400/60 disabled:opacity-45"
+                >
+                  Background
+                </button>
+                <button
+                  type="submit"
+                  disabled={streaming || !input.trim()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 px-4 py-2 text-xs font-semibold text-white shadow-[0_0_16px_rgba(6,182,212,0.28)] transition hover:bg-cyan-500 disabled:opacity-50"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  Execute
+                </button>
+              </div>
           </form>
         </div>
       </section>

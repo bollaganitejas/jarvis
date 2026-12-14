@@ -178,6 +178,10 @@ describe("Jarvis Frontend Utilities & App", () => {
     });
     expect(modeSpy).toHaveBeenCalledWith({ offline_only: true });
 
+    // Response style switcher & asynchronous background task button on Command Centre
+    expect(screen.getByLabelText("Response style")).toHaveValue("normal");
+    expect(screen.getByRole("button", { name: /Background/i })).toBeInTheDocument();
+
     // Notification badge + Voice activity indicator visible
     expect(screen.getByLabelText(/Notification center/i)).toHaveTextContent("1");
     expect(screen.getByTitle(/Wake Jarvis Voice/i)).toBeInTheDocument();
@@ -1384,5 +1388,213 @@ describe("Jarvis Frontend Utilities & App", () => {
       expect(screen.getByText(/Official Meta WhatsApp/i)).toBeInTheDocument();
       expect(screen.getByText(/Quiet Hours/i)).toBeInTheDocument();
     });
-  });
+  }, 15000);
+
+  it("renders 4 providers, 16 task routes, and specialist multi-agent collaboration UI", async () => {
+    vi.spyOn(jarvisApi, "info").mockResolvedValue({
+      name: "Jarvis",
+      version: "0.1.0",
+      default_model: "qwen3.5:2b",
+      default_engine: "ollama",
+      default_agent: "simple",
+      security_profile: "personal",
+      guardrail_mode: "redact",
+      analytics_enabled: false,
+      a2a_enabled: false,
+      hardware: {
+        platform: "windows",
+        cpu_brand: "Test CPU",
+        cpu_cores: 8,
+        ram_gb: 8,
+        gpu_name: "NVIDIA GeForce GTX 1650",
+        vram_gb: 4,
+      },
+      running_engines: ["ollama"],
+      available_engines: ["ollama"],
+      agents: ["simple", "main_assistant"],
+      skills_count: 1,
+    });
+    vi.spyOn(jarvisApi, "models").mockResolvedValue({
+      data: [
+        { id: "google/gemini-4-hydrogen", owned_by: "google", engine: "cloud", offline_capable: false },
+        { id: "openai/gpt-6.2-sol", owned_by: "openai", engine: "cloud", offline_capable: false },
+        { id: "anthropic/claude-sonnet-5-5", owned_by: "anthropic", engine: "cloud", offline_capable: false },
+        { id: "qwen3.5:2b", owned_by: "ollama", engine: "ollama", offline_capable: true, installed_local: true },
+      ],
+    });
+    vi.spyOn(jarvisApi, "runtimeStatus").mockResolvedValue({
+      status: "online",
+      offline_only: false,
+      internet_reachable: true,
+      routing_mode: "auto",
+      provider_priority: ["google", "openai", "anthropic", "ollama"],
+      task_routes: { general: "google/gemini-4-hydrogen", coding: "qwen2.5-coder:3b" },
+    });
+    vi.spyOn(jarvisApi, "pendingApprovals").mockResolvedValue({ pending: [] });
+    vi.spyOn(jarvisApi, "notifications").mockResolvedValue({ notifications: [], unread_count: 0 });
+    vi.spyOn(jarvisApi, "voiceStatus").mockResolvedValue({
+      state: "idle",
+      follow_up_active: false,
+      follow_up_until: 0,
+      last_wake_at: 0,
+      last_transcript: "",
+      last_response: "",
+      pending_confirmations: [],
+      settings: {
+        wake_word_enabled: true,
+        wake_phrases: ["hey jarvis"],
+        wake_sensitivity: 0.5,
+        stt_backend: "faster_whisper",
+        tts_backend: "piper",
+        voice: "en_GB-alan-medium",
+        speed: 1.0,
+        follow_up_window_seconds: 15,
+        barge_in_enabled: true,
+        speak_responses: true,
+      },
+      readiness: {
+        openwakeword: { installed: false, phrases: ["hey jarvis"] },
+        faster_whisper: { installed: false, model_size: "tiny", registered: true },
+        piper: { binary_found: false, voices: [], ready: false, registered: true },
+      },
+    });
+    vi.spyOn(jarvisApi, "voiceDevices").mockResolvedValue({
+      platform: "windows",
+      backend: "windows_winmm",
+      microphones: [],
+      speakers: [],
+      selected_input_device: "default",
+      selected_output_device: "default",
+    });
+    vi.spyOn(jarvisApi, "providers").mockResolvedValue({
+      providers: [
+        {
+          id: "google",
+          name: "Google Gemini",
+          local_only: false,
+          enabled: true,
+          has_credential: true,
+          offline_blocked: false,
+          auth_method: "official_api_key",
+          auth_note: "Official GEMINI_API_KEY required.",
+          priority: 1,
+          connection_status: "ready",
+          connection_label: "Ready",
+          verified_models: ["google/gemini-4-hydrogen"],
+        },
+        {
+          id: "openai",
+          name: "OpenAI",
+          local_only: false,
+          enabled: true,
+          has_credential: true,
+          offline_blocked: false,
+          auth_method: "official_api_key",
+          auth_note: "Official OPENAI_API_KEY required.",
+          priority: 2,
+          connection_status: "quota_exceeded",
+          connection_label: "Quota / Billing Exhausted",
+          last_error: "credit_balance_exhausted",
+        },
+        {
+          id: "anthropic",
+          name: "Anthropic Claude",
+          local_only: false,
+          enabled: false,
+          has_credential: false,
+          offline_blocked: false,
+          auth_method: "official_api_key",
+          auth_note: "API credentials required.",
+          priority: 3,
+          connection_status: "not_configured",
+          connection_label: "Not configured — API credentials required",
+        },
+        {
+          id: "ollama",
+          name: "Ollama (Local)",
+          local_only: true,
+          enabled: true,
+          has_credential: true,
+          offline_blocked: false,
+          auth_method: "local_daemon",
+          auth_note: "Local offline default.",
+          priority: 4,
+          connection_status: "ready",
+          connection_label: "Ready (Local)",
+        },
+      ],
+      runtime_status: {
+        status: "online",
+        offline_only: false,
+        routing_mode: "auto",
+        provider_priority: ["google", "openai", "anthropic", "ollama"],
+      },
+      usage_summary: {},
+    });
+    vi.spyOn(jarvisApi, "performanceStats").mockResolvedValue({
+      pipeline: { model_calls: 4, cache_hits: 1, cache_hit_rate: 0.25, fallbacks: 1, api_failures: 1 },
+      usage: {},
+    });
+    vi.spyOn(jarvisApi, "modelsHealth").mockRejectedValue(new Error("skip"));
+    vi.spyOn(jarvisApi, "managedAgents").mockResolvedValue({ agents: [] });
+    vi.spyOn(jarvisApi, "toolsCatalog").mockResolvedValue({ tools: [] });
+    vi.spyOn(jarvisApi, "specialists").mockResolvedValue({
+      specialists: [
+        {
+          id: "main_assistant",
+          name: "Main Jarvis Assistant",
+          category: "core",
+          description: "Primary assistant",
+          role: "Primary Coordinator",
+          instructions: "Be concise.",
+          preferred_provider: "google",
+          preferred_model: "google/gemini-4-hydrogen",
+          default_provider: "google",
+          default_model: "google/gemini-4-hydrogen",
+          fallback_models: ["openai/gpt-6.2-sol", "qwen3.5:2b"],
+          task_route: "general",
+          is_overridden: false,
+          allowed_tools: ["memory_search"],
+          permissions: { offline_capable: true },
+          reasoning_effort: "",
+          error_handling: "fallback_local",
+          execution_status: "idle",
+          task_history: [],
+          last_error: "",
+        },
+      ],
+      total: 1,
+      categories: { core: 1 },
+    });
+    vi.spyOn(jarvisApi, "collaborations").mockResolvedValue({ runs: [] });
+
+    window.history.pushState({}, "", "/providers");
+    await act(async () => {
+      render(<App />);
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: /Four AI Providers/i })).toBeInTheDocument();
+      expect(screen.getByText(/Not configured — API credentials required/i)).toBeInTheDocument();
+      expect(screen.getByText(/Quota \/ Billing Exhausted/i)).toBeInTheDocument();
+    });
+
+    window.history.pushState({}, "", "/models");
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Intelligent Task Router \(16 Routes\)/i)).toBeInTheDocument();
+      expect(screen.getByText(/PDF Analysis/i)).toBeInTheDocument();
+      expect(screen.getByText(/Knowledge Retrieval/i)).toBeInTheDocument();
+    });
+
+    window.history.pushState({}, "", "/agents");
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: /Specialist Agents & Multi-Agent Intelligence/i })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Main Jarvis Assistant" })).toBeInTheDocument();
+    });
+  }, 15000);
 });

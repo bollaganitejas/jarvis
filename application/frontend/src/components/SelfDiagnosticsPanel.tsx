@@ -311,6 +311,48 @@ export function SelfDiagnosticsPanel() {
             })}
           </div>
 
+          {/* Performance & Speed Metrics Strip (real measured runtime counters) */}
+          {report.performance && Object.keys(report.performance).length > 0 && (
+            <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6 rounded-xl border border-cyan-500/20 bg-slate-950/60 p-3 text-xs">
+              <div>
+                <div className="text-[10px] uppercase text-slate-400">Avg TTFT</div>
+                <div className="font-mono text-sm font-semibold text-cyan-200">
+                  {Number(report.performance.avg_ttft_ms ?? 0).toFixed(1)} ms
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-slate-400">Avg Latency</div>
+                <div className="font-mono text-sm font-semibold text-cyan-200">
+                  {Number(report.performance.avg_latency_ms ?? 0).toFixed(1)} ms
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-slate-400">Throughput</div>
+                <div className="font-mono text-sm font-semibold text-cyan-200">
+                  {Number(report.performance.avg_tokens_per_sec ?? 0).toFixed(1)} tok/s
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-slate-400">Cache Hit Rate</div>
+                <div className="font-mono text-sm font-semibold text-emerald-300">
+                  {Math.round(Number(report.performance.cache_hit_rate ?? 0) * 100)}%
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-slate-400">Model / Fast Hits</div>
+                <div className="font-mono text-sm font-semibold text-slate-200">
+                  {Number(report.performance.model_calls ?? 0)} / {Number(report.performance.fast_path_hits ?? 0)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-slate-400">Errors / Retries</div>
+                <div className="font-mono text-sm font-semibold text-amber-300">
+                  {Number(report.performance.api_failures ?? 0)} / {Number(report.performance.retries ?? 0)}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Suggested Fixes & Recent Error Logs */}
           <div className="grid gap-3 lg:grid-cols-2 text-xs">
             <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-2">
