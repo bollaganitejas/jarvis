@@ -9,6 +9,8 @@ import mimetypes
 import re
 import time
 import uuid
+import xml.etree.ElementTree as ET
+import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -111,13 +113,59 @@ class SemanticChunker:
         return chunks
 
 
+_CODE_EXTENSIONS = frozenset(
+    {
+        ".py",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".rs",
+        ".go",
+        ".java",
+        ".c",
+        ".cpp",
+        ".h",
+        ".hpp",
+        ".cs",
+        ".sql",
+        ".toml",
+        ".yaml",
+        ".yml",
+        ".sh",
+        ".ps1",
+    }
+)
+
+
 def extract_text_from_file(path: Path) -> tuple[str, str]:
-    """Extract clean readable text and `doc_type` from PDF, Markdown, HTML, CSV, JSON, or text files."""
+    """Extract readable text and `doc_type` from PDF, DOCX, Markdown, HTML, CSV, JSON, or code."""
     suffix = path.suffix.lower()
     if suffix == ".pdf":
         reader = PdfReader(str(path))
         pages = [page.extract_text() or "" for page in reader.pages]
         return "\n\n".join(p for p in pages if p.strip()), "pdf"
+
+    if suffix == ".docx":
+        try:
+            with zipfile.ZipFile(path) as zf:
+                if "word/document.xml" not in zf.namelist():
+                    return "", "docx"
+                xml_bytes = zf.read("word/document.xml")
+            root = ET.fromstring(xml_bytes)
+            paragraphs: list[str] = []
+            for p_elem in root.iter():
+                if p_elem.tag.endswith("}p") or p_elem.tag == "p":
+                    texts = [
+                        t_elem.text
+                        for t_elem in p_elem.iter()
+                        if (t_elem.tag.endswith("}t") or t_elem.tag == "t") and t_elem.text
+                    ]
+                    if texts:
+                        paragraphs.append("".join(texts))
+            return "\n\n".join(paragraphs).strip(), "docx"
+        except (zipfile.BadZipFile, ET.ParseError, OSError):
+            return "", "docx"
 
     raw = path.read_text(encoding="utf-8", errors="replace")
     if suffix in {".html", ".htm"}:
@@ -134,6 +182,8 @@ def extract_text_from_file(path: Path) -> tuple[str, str]:
             return raw, "document"
     if suffix in {".csv", ".tsv"}:
         return raw, "table"
+    if suffix in _CODE_EXTENSIONS:
+        return raw, "code"
     return raw, "document"
 
 
@@ -234,7 +284,8 @@ class IngestionPipeline:
             and existing_rows[0]["deleted_at"] is None
             and existing_rows[0]["content_hash"] == doc_hash
         ):
-            return {"status": "unchanged", "chunks_written": 0, "doc_id": doc.source_id}
+            stable_doc_id = f"{doc.source}:{doc.source_id}" if doc.source_id else ""
+            return {"status": "unchanged", "chunks_written": 0, "doc_id": stable_doc_id}
 
         chunks = self._chunker.chunk(doc.content, title=doc.title)
         if not chunks:

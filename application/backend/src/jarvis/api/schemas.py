@@ -295,6 +295,14 @@ class NotificationSettingsRequest(BaseModel):
     smtp_user: str | None = None
     smtp_use_tls: bool | None = None
     tts_announce: bool | None = None
+    whatsapp_enabled: bool | None = None
+    whatsapp_to: str | None = None
+    quiet_hours_enabled: bool | None = None
+    quiet_hours_start: str | None = None
+    quiet_hours_end: str | None = None
+    quiet_hours_allow_critical: bool | None = None
+    min_priority_external: str | None = None
+    dedup_window_seconds: int | None = Field(default=None, ge=0, le=86400)
 
 
 class NotificationCreateRequest(BaseModel):
@@ -302,8 +310,52 @@ class NotificationCreateRequest(BaseModel):
     title: str
     message: str
     severity: str = "info"
+    priority: str | None = None
+    dedup_key: str = ""
+    quiet_hhmm_override: str | None = None
     confidential: bool = False
     announce: bool | None = None
+
+
+class ProactiveReminderCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1)
+    message: str = ""
+    kind: str = "task"
+    project: str = ""
+    due_at: str = ""
+    priority: str = "normal"
+    repeat_interval_s: int = Field(default=0, ge=0)
+
+
+class PersonalSkillCreateRequest(BaseModel):
+    name: str = ""
+    description: str = ""
+    trigger_phrase: str = ""
+    steps: list[dict[str, Any]] | None = None
+    instruction: str = ""
+    enabled: bool = True
+
+
+class PersonalSkillUpdateRequest(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    trigger_phrase: str | None = None
+    steps: list[dict[str, Any]] | None = None
+    enabled: bool | None = None
+
+
+class PersonalSkillRunRequest(BaseModel):
+    approved_id: str = ""
+
+
+class DiagnosticsRecoveryRequest(BaseModel):
+    action: str = Field(..., min_length=1)
+    target: str = ""
+    approved_id: str = ""
+
+
+class DiagnosticsUnloadRequest(BaseModel):
+    model: str = ""
 
 
 class SecurityProgramCreateRequest(BaseModel):
@@ -357,3 +409,156 @@ class SecurityAnalyzeRequest(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
     use_llm: bool = False
     approved_id: str | None = None
+
+
+class PersonalMemoryCreateRequest(BaseModel):
+    content: str
+    category: str = "note"
+    title: str = ""
+    project: str = ""
+    tags: list[str] = Field(default_factory=list)
+    require_approval: bool = False
+    source: str = "user"
+
+
+class PersonalMemoryUpdateRequest(BaseModel):
+    content: str | None = None
+    title: str | None = None
+    category: str | None = None
+    project: str | None = None
+    tags: list[str] | None = None
+
+
+class DirectoryIndexRequest(BaseModel):
+    path: str
+    project: str = ""
+    approved: bool = False
+    max_files: int = 400
+
+
+class BookmarkCreateRequest(BaseModel):
+    url: str
+    title: str = ""
+    description: str = ""
+    tags: list[str] = Field(default_factory=list)
+    collection: str = "general"
+    project: str = ""
+    user_notes: str = ""
+    fetch: bool = False
+    related_doc_ids: list[str] = Field(default_factory=list)
+
+
+class BookmarkUpdateRequest(BaseModel):
+    title: str | None = None
+    description: str | None = None
+    tags: list[str] | None = None
+    collection: str | None = None
+    project: str | None = None
+    user_notes: str | None = None
+    mark_visited: bool = False
+
+
+class BookmarkImportRequest(BaseModel):
+    raw_content: str
+    collection: str = "imported"
+    project: str = ""
+    authorized: bool = False
+
+
+class RelationCreateRequest(BaseModel):
+    source_node: str
+    target_node: str
+    relation_type: str = "related_to"
+
+
+class KnowledgeAskRequest(BaseModel):
+    question: str
+
+
+class DesktopPolicyUpdateRequest(BaseModel):
+    authorized_dirs: list[str] | None = None
+    allow_clipboard: bool | None = None
+    allow_screenshots: bool | None = None
+    add_website_alias: str | None = None
+    add_website_url: str | None = None
+    add_app_id: str | None = None
+    add_app_command: list[str] | None = None
+
+
+class DesktopAppOpenRequest(BaseModel):
+    app: str
+    dry_run: bool = False
+
+
+class DesktopPathRequest(BaseModel):
+    path: str
+    max_chars: int = 20000
+
+
+class DesktopClipboardRequest(BaseModel):
+    action: str = "read"
+    text: str = ""
+    approved: bool = False
+    approval_id: str = ""
+
+
+class DesktopScreenshotRequest(BaseModel):
+    filename: str = ""
+    approved: bool = False
+    approval_id: str = ""
+
+
+class DesktopProcessStopRequest(BaseModel):
+    pid: int
+    approved: bool = False
+    approval_id: str = ""
+
+
+class DesktopWebsiteOpenRequest(BaseModel):
+    site: str
+
+
+class DesktopWindowControlRequest(BaseModel):
+    window: str | int
+    action: str = "focus"
+    approved: bool = False
+    approval_id: str = ""
+
+
+class DesktopWorkflowRunRequest(BaseModel):
+    workflow_id: str = "project_tests"
+    project_path: str = ""
+    approved: bool = False
+    approval_id: str = ""
+
+
+class DesktopEmergencyStopRequest(BaseModel):
+    reason: str = "User triggered emergency stop"
+
+
+class OrchestratorTaskCreateRequest(BaseModel):
+    goal: str = Field(..., min_length=1)
+    preferred_agent: str = ""
+    preferred_model: str = ""
+    preferred_tools: list[str] = Field(default_factory=list)
+    max_retries: int = Field(default=1, ge=0, le=5)
+    require_approval: bool = False
+    auto_run: bool = False
+
+
+class OrchestratorTaskApproveRequest(BaseModel):
+    approve: bool = True
+    remember: bool = False
+    notes: str = ""
+    resume_execution: bool = True
+
+
+class OrchestratorTaskCancelRequest(BaseModel):
+    reason: str = "Cancelled by user"
+
+
+class OrchestratorControlsRequest(BaseModel):
+    action: str = "status"
+    reason: str = ""
+    notes: str = ""
+    max_concurrent_tasks: int | None = Field(default=None, ge=1, le=4)

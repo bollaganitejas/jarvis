@@ -72,6 +72,7 @@ class ToolExecutor:
         *,
         agent_id: str | None = None,
         bypass_approval: bool = False,
+        approved_checkpoint_id: str | None = None,
         context_override: ToolExecutionContext | None = None,
     ) -> ToolResult:
         ensure_builtin_tools()
@@ -119,7 +120,22 @@ class ToolExecutor:
                 )
 
         # 4. Human-in-the-loop approval gate
-        if tool.definition.requires_approval and self._approvals is not None and not bypass_approval:
+        checkpoint_verified = False
+        if approved_checkpoint_id and self._approvals is not None:
+            approved_act = self._approvals.get_action(approved_checkpoint_id)
+            if approved_act and approved_act.get("status") == "approved":
+                act_payload = approved_act.get("payload") or {}
+                checkpoint_verified = approved_act.get("action_type") == name or (
+                    approved_act.get("action_type") == "orchestrator_step"
+                    and name in (act_payload.get("tools") or [])
+                )
+
+        if (
+            tool.definition.requires_approval
+            and self._approvals is not None
+            and not bypass_approval
+            and not checkpoint_verified
+        ):
             action = self._approvals.request_approval(
                 action_type=name,
                 description=f"Run tool {name} with args {json.dumps(args_dict)[:160]}",

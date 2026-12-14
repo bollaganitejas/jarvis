@@ -10,12 +10,21 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 
+from jarvis.agents.orchestrator import (
+    OrchestratorBusyError,
+    OrchestratorError,
+    OrchestratorHaltedError,
+)
 from jarvis.api.middleware import authenticate_websocket
 from jarvis.api.schemas import (
     AgentMessageRequest,
     ChannelBindRequest,
     ManagedAgentCreateRequest,
     ManagedAgentUpdateRequest,
+    OrchestratorControlsRequest,
+    OrchestratorTaskApproveRequest,
+    OrchestratorTaskCancelRequest,
+    OrchestratorTaskCreateRequest,
     TaskCreateRequest,
     TaskUpdateRequest,
     ToolCredentialRequest,
@@ -299,5 +308,113 @@ def create_agents_router(container: RuntimeContainer) -> APIRouter:
             disconnect_task.cancel()
             for et in watched:
                 container.bus.unsubscribe(et, _on_event)
+
+    # Prompt 7 Autonomous Goal Orchestrator Endpoints ------------------------
+    def _orch():
+        orch = getattr(container, "orchestrator", None)
+        if orch is None:
+            raise HTTPException(status_code=503, detail="Task orchestrator not initialized.")
+        return orch
+
+    @router.get("/v1/orchestrator/status")
+    def orchestrator_status() -> dict[str, Any]:
+        return _orch().get_controls()
+
+    @router.post("/v1/orchestrator/controls")
+    def orchestrator_controls(req: OrchestratorControlsRequest) -> dict[str, Any]:
+        orch = _orch()
+        act = req.action.strip().lower()
+        if req.max_concurrent_tasks is not None:
+            orch.set_max_concurrent_tasks(req.max_concurrent_tasks)
+        if act == "global_pause":
+            return orch.global_pause(req.reason or "User paused task orchestration")
+        if act == "global_resume":
+            return orch.global_resume()
+        if act == "emergency_stop":
+            return orch.trigger_emergency_stop(req.reason or "User triggered emergency stop")
+        if act == "reset_emergency_stop":
+            return orch.reset_emergency_stop(req.notes)
+        return orch.get_controls()
+
+    @router.get("/v1/orchestrator/tasks")
+    def list_autonomous_tasks(status: str | None = None, limit: int = 100) -> dict[str, Any]:
+        orch = _orch()
+        return {
+            "tasks": orch.list_tasks(status=status, limit=limit),
+            "controls": orch.get_controls(),
+        }
+
+    @router.post("/v1/orchestrator/tasks")
+    def create_autonomous_task(req: OrchestratorTaskCreateRequest) -> dict[str, Any]:
+        orch = _orch()
+        try:
+            task = orch.create_task(
+                req.goal,
+                preferred_agent=req.preferred_agent or None,
+                preferred_model=req.preferred_model or None,
+                preferred_tools=req.preferred_tools or None,
+                max_retries=req.max_retries,
+                require_approval=req.require_approval,
+                auto_plan=True,
+            )
+            if req.auto_run:
+                task = orch.run_task(task["id"], wait_for_slot=True)
+            return task
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except (OrchestratorHaltedError, OrchestratorBusyError, OrchestratorError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.get("/v1/orchestrator/tasks/{task_id}")
+    def get_autonomous_task(task_id: str) -> dict[str, Any]:
+        task = _orch().get_task(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="Task not found")
+        return task
+
+    @router.post("/v1/orchestrator/tasks/{task_id}/plan")
+    def plan_autonomous_task(task_id: str) -> dict[str, Any]:
+        try:
+            return _orch().plan_task(task_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except OrchestratorError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/v1/orchestrator/tasks/{task_id}/run")
+    def run_autonomous_task(task_id: str, wait_for_slot: bool = True) -> dict[str, Any]:
+        try:
+            return _orch().run_task(task_id, wait_for_slot=wait_for_slot)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (OrchestratorHaltedError, OrchestratorBusyError, OrchestratorError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/v1/orchestrator/tasks/{task_id}/approve")
+    def approve_autonomous_task(task_id: str, req: OrchestratorTaskApproveRequest) -> dict[str, Any]:
+        try:
+            return _orch().resolve_approval(
+                task_id,
+                approve=req.approve,
+                remember=req.remember,
+                notes=req.notes,
+                resume_execution=req.resume_execution,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except OrchestratorError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/v1/orchestrator/tasks/{task_id}/cancel")
+    def cancel_autonomous_task(
+        task_id: str, req: OrchestratorTaskCancelRequest | None = None
+    ) -> dict[str, Any]:
+        try:
+            reason = req.reason if req is not None else "Cancelled by user"
+            return _orch().cancel_task(task_id, reason=reason)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except OrchestratorError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     return router

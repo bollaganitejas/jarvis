@@ -8,19 +8,28 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from jarvis.agents import ResearchLoopAgent
 from jarvis.api.schemas import (
+    BookmarkCreateRequest,
+    BookmarkImportRequest,
+    BookmarkUpdateRequest,
     ConnectorConnectRequest,
     ConnectorSyncRequest,
+    DirectoryIndexRequest,
     FactCreateRequest,
+    KnowledgeAskRequest,
     MemoryStoreRequest,
     OAuthExchangeRequest,
     PasteIngestRequest,
+    PersonalMemoryCreateRequest,
+    PersonalMemoryUpdateRequest,
+    RelationCreateRequest,
 )
 from jarvis.core.container import RuntimeContainer
 from jarvis.core.registry import ConnectorRegistry
+from jarvis.engines.routing import OfflineModeError
 from jarvis.memory import (
     RawDocument,
     build_oauth_authorize_url,
@@ -28,6 +37,41 @@ from jarvis.memory import (
     get_connector_catalog,
     validate_slack_user_token,
 )
+from jarvis.security import SSRFError
+
+_ALLOWED_UPLOAD_EXTS = frozenset(
+    {
+        ".pdf",
+        ".docx",
+        ".txt",
+        ".md",
+        ".markdown",
+        ".html",
+        ".htm",
+        ".json",
+        ".csv",
+        ".log",
+        ".py",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".rs",
+        ".go",
+        ".java",
+        ".c",
+        ".cpp",
+        ".h",
+        ".cs",
+        ".sql",
+        ".toml",
+        ".yaml",
+        ".yml",
+        ".sh",
+        ".ps1",
+    }
+)
+_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
 
 def _connector_configs_path(container: RuntimeContainer) -> Path:
@@ -161,9 +205,20 @@ def create_knowledge_router(container: RuntimeContainer) -> APIRouter:
         data = await file.read()
         if not data:
             raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-        filename = file.filename or "upload.txt"
+        if len(data) > _MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Uploaded file exceeds 25 MB limit.")
+        safe_name = Path(file.filename or "upload.txt").name
+        ext = Path(safe_name).suffix.lower() or ".txt"
+        if ext not in _ALLOWED_UPLOAD_EXTS:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Unsupported or unsafe file extension '{ext}'. "
+                    "Allowed: text, markdown, pdf, docx, and code."
+                ),
+            )
         return container.ingestion_pipeline.ingest_bytes(
-            filename,
+            safe_name,
             data,
             mime_type=file.content_type or "",
             source="upload",
@@ -279,5 +334,232 @@ def create_knowledge_router(container: RuntimeContainer) -> APIRouter:
             for r in kdb.fetchall("SELECT * FROM relations ORDER BY created_at DESC LIMIT ?", (limit,))
         ]
         return {"entities": entities, "relations": relations}
+
+    # --- Unified Knowledge Intelligence Engine (`/v1/knowledge/*`) ---
+
+    def _ks() -> Any:
+        if container.knowledge_service is None:
+            raise HTTPException(status_code=503, detail="Knowledge service unavailable.")
+        return container.knowledge_service
+
+    @router.get("/v1/knowledge/overview")
+    def knowledge_overview() -> dict[str, Any]:
+        return _ks().overview()
+
+    @router.get("/v1/knowledge/search")
+    def knowledge_search(
+        q: str = "",
+        mode: str = "hybrid",
+        domain: str | None = None,
+        collection: str | None = None,
+        tag: str | None = None,
+        project: str | None = None,
+        doc_type: str | None = None,
+        limit: int = 15,
+    ) -> dict[str, Any]:
+        return _ks().search(
+            q,
+            mode=mode,
+            domain=domain,
+            collection=collection,
+            tag=tag,
+            project=project,
+            doc_type=doc_type,
+            limit=limit,
+        )
+
+    @router.post("/v1/knowledge/ask")
+    def knowledge_ask(req: KnowledgeAskRequest) -> dict[str, Any]:
+        if not req.question.strip():
+            raise HTTPException(status_code=400, detail="Question cannot be empty.")
+        return _ks().answer_question(req.question)
+
+    @router.get("/v1/knowledge/memories")
+    def list_personal_memories(
+        category: str | None = None,
+        project: str | None = None,
+        include_pending: bool = True,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        return {
+            "memories": _ks().list_memories(
+                category=category,
+                project=project,
+                include_pending=include_pending,
+                limit=limit,
+            )
+        }
+
+    @router.post("/v1/knowledge/memories", status_code=201)
+    def create_personal_memory(req: PersonalMemoryCreateRequest) -> dict[str, Any]:
+        try:
+            return _ks().create_memory(
+                content=req.content,
+                category=req.category,
+                title=req.title,
+                project=req.project,
+                tags=req.tags,
+                require_approval=req.require_approval,
+                source=req.source,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.patch("/v1/knowledge/memories/{memory_id}")
+    def update_personal_memory(memory_id: str, req: PersonalMemoryUpdateRequest) -> dict[str, Any]:
+        try:
+            return _ks().update_memory(
+                memory_id,
+                content=req.content,
+                title=req.title,
+                category=req.category,
+                project=req.project,
+                tags=req.tags,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/knowledge/memories/{memory_id}/approve")
+    def approve_personal_memory(memory_id: str, approval_id: str = "") -> dict[str, Any]:
+        try:
+            return _ks().approve_memory(memory_id, approval_id=approval_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.delete("/v1/knowledge/memories/{memory_id}")
+    def delete_personal_memory(memory_id: str) -> dict[str, Any]:
+        return {"deleted": _ks().delete_memory(memory_id), "id": memory_id}
+
+    @router.get("/v1/knowledge/documents")
+    def list_indexed_documents(limit: int = 100) -> dict[str, Any]:
+        return {"documents": _ks().list_documents(limit=limit)}
+
+    @router.delete("/v1/knowledge/documents/{doc_id:path}")
+    def delete_indexed_document(doc_id: str) -> dict[str, Any]:
+        return _ks().delete_document(doc_id)
+
+    @router.get("/v1/knowledge/directories")
+    def list_approved_directories() -> dict[str, Any]:
+        return {"directories": _ks().list_directories()}
+
+    @router.post("/v1/knowledge/directories/index")
+    def index_approved_directory(req: DirectoryIndexRequest) -> dict[str, Any]:
+        try:
+            return _ks().approve_and_index_directory(
+                req.path,
+                project=req.project,
+                approved=req.approved,
+                max_files=req.max_files,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/v1/knowledge/bookmarks")
+    def list_saved_bookmarks(
+        domain: str | None = None,
+        collection: str | None = None,
+        tag: str | None = None,
+        project: str | None = None,
+        status: str | None = None,
+        sort_by: str = "saved_at",
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        return {
+            "bookmarks": _ks().list_bookmarks(
+                domain=domain,
+                collection=collection,
+                tag=tag,
+                project=project,
+                status=status,
+                sort_by=sort_by,
+                limit=limit,
+            )
+        }
+
+    @router.post("/v1/knowledge/bookmarks", status_code=201)
+    def save_saved_bookmark(req: BookmarkCreateRequest) -> dict[str, Any]:
+        try:
+            return _ks().save_bookmark(
+                req.url,
+                title=req.title,
+                description=req.description,
+                tags=req.tags,
+                collection=req.collection,
+                project=req.project,
+                user_notes=req.user_notes,
+                fetch=req.fetch,
+                related_doc_ids=req.related_doc_ids,
+            )
+        except (SSRFError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OfflineModeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/v1/knowledge/bookmarks/import")
+    def import_saved_bookmarks(req: BookmarkImportRequest) -> dict[str, Any]:
+        try:
+            return _ks().import_bookmarks(
+                req.raw_content,
+                collection=req.collection,
+                project=req.project,
+                authorized=req.authorized,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/v1/knowledge/bookmarks/export")
+    def export_saved_bookmarks(
+        fmt: str = "json",
+        collection: str | None = None,
+        project: str | None = None,
+    ) -> Response:
+        body = _ks().export_bookmarks(fmt=fmt, collection=collection, project=project)
+        media = "text/html; charset=utf-8" if fmt.lower() == "html" else "application/json; charset=utf-8"
+        return Response(content=body, media_type=media)
+
+    @router.patch("/v1/knowledge/bookmarks/{bookmark_id}")
+    def update_saved_bookmark(bookmark_id: str, req: BookmarkUpdateRequest) -> dict[str, Any]:
+        try:
+            return _ks().update_bookmark(
+                bookmark_id,
+                title=req.title,
+                description=req.description,
+                tags=req.tags,
+                collection=req.collection,
+                project=req.project,
+                user_notes=req.user_notes,
+                mark_visited=req.mark_visited,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/knowledge/bookmarks/{bookmark_id}/refresh")
+    def refresh_saved_bookmark(bookmark_id: str, mark_outdated: bool = False) -> dict[str, Any]:
+        try:
+            return _ks().refresh_bookmark(bookmark_id, mark_outdated=mark_outdated)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except OfflineModeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except SSRFError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.delete("/v1/knowledge/bookmarks/{bookmark_id}")
+    def delete_saved_bookmark(bookmark_id: str) -> dict[str, Any]:
+        return {"deleted": _ks().delete_bookmark(bookmark_id), "id": bookmark_id}
+
+    @router.post("/v1/knowledge/relations")
+    def create_knowledge_relation(req: RelationCreateRequest) -> dict[str, Any]:
+        return _ks().add_relationship(req.source_node, req.target_node, req.relation_type)
 
     return router

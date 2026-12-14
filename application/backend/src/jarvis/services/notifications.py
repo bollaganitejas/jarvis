@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import smtplib
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -17,6 +19,7 @@ from typing import Any
 from jarvis.channels import TelegramChannel
 from jarvis.core.events import Event, EventBus, EventType
 from jarvis.core.paths import get_jarvis_home
+from jarvis.plugins.online_plugins import send_whatsapp_cloud_message
 from jarvis.security import GuardrailsEngine, RedactionMode
 
 NOTIFICATION_EVENT_TYPES = {
@@ -26,9 +29,18 @@ NOTIFICATION_EVENT_TYPES = {
     "approval_required",
     "security_finding",
     "report_generated",
+    "model_failure",
+    "plugin_failure",
+    "system_health",
+    "task_reminder",
+    "project_reminder",
+    "daily_summary",
+    "scheduled_task",
 }
 
 CONFIDENTIAL_EVENT_TYPES = {"security_finding", "security_alert"}
+PRIORITY_RANK = {"low": 0, "normal": 1, "high": 2, "critical": 3}
+_WINDOWS_PATH_RE = re.compile(r"[A-Za-z]:\\[^\s'\"]+|/(?:home|Users|etc|var)/[^\s'\"]+")
 
 
 @dataclass(slots=True)
@@ -46,6 +58,14 @@ class NotificationSettings:
     smtp_user: str = ""
     smtp_use_tls: bool = True
     tts_announce: bool = False
+    whatsapp_enabled: bool = False
+    whatsapp_to: str = ""
+    quiet_hours_enabled: bool = False
+    quiet_hours_start: str = "22:00"
+    quiet_hours_end: str = "07:00"
+    quiet_hours_allow_critical: bool = True
+    min_priority_external: str = "normal"
+    dedup_window_seconds: int = 300
 
 
 class NotificationService:
@@ -63,6 +83,7 @@ class NotificationService:
         desktop_sender: Callable[[dict[str, Any]], bool] | None = None,
         telegram_sender: Callable[[str, str], dict[str, Any]] | None = None,
         email_sender: Callable[[str, str, str], bool] | None = None,
+        whatsapp_sender: Callable[[str, str], dict[str, Any]] | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._db = core_db
@@ -75,7 +96,9 @@ class NotificationService:
         self._desktop_sender = desktop_sender
         self._telegram_sender = telegram_sender
         self._email_sender = email_sender
+        self._whatsapp_sender = whatsapp_sender
         self._redactor = GuardrailsEngine(mode=RedactionMode.REDACT, scan_input=False, scan_output=True)
+        self._recent_dedup: dict[str, float] = {}
 
         self.settings = NotificationSettings()
         self._ensure_schema()
@@ -125,6 +148,14 @@ class NotificationService:
             "smtp_user",
             "smtp_use_tls",
             "tts_announce",
+            "whatsapp_enabled",
+            "whatsapp_to",
+            "quiet_hours_enabled",
+            "quiet_hours_start",
+            "quiet_hours_end",
+            "quiet_hours_allow_critical",
+            "min_priority_external",
+            "dedup_window_seconds",
         ):
             if field_name in data:
                 setattr(self.settings, field_name, data[field_name])
@@ -226,7 +257,48 @@ class NotificationService:
             )
         safe_title = self._redactor.inspect_output(title)
         safe_msg = self._redactor.inspect_output(message)
+        safe_title = _WINDOWS_PATH_RE.sub("[local-path-redacted]", safe_title)
+        safe_msg = _WINDOWS_PATH_RE.sub("[local-path-redacted]", safe_msg)
         return safe_title, safe_msg
+
+    def _in_quiet_hours(self, current_hhmm: str | None = None) -> bool:
+        if not self.settings.quiet_hours_enabled:
+            return False
+        now_str = current_hhmm or datetime.now().strftime("%H:%M")
+        start = str(self.settings.quiet_hours_start or "22:00").strip()
+        end = str(self.settings.quiet_hours_end or "07:00").strip()
+        try:
+            sh, sm = (int(x) for x in start.split(":")[:2])
+            eh, em = (int(x) for x in end.split(":")[:2])
+            nh, nm = (int(x) for x in now_str.split(":")[:2])
+        except ValueError:
+            return False
+        now_m = nh * 60 + nm
+        start_m = sh * 60 + sm
+        end_m = eh * 60 + em
+        if start_m <= end_m:
+            return start_m <= now_m < end_m
+        return now_m >= start_m or now_m < end_m
+
+    def _send_whatsapp(self, text: str) -> str:
+        to = self.settings.whatsapp_to.strip()
+        if not to:
+            return "skipped_no_recipient"
+        if self._whatsapp_sender is not None:
+            self._whatsapp_sender(to, text)
+            return "sent"
+        if self._credentials is None and not os.environ.get("WHATSAPP_ACCESS_TOKEN"):
+            return "skipped_missing_credentials"
+        try:
+            send_whatsapp_cloud_message(
+                to=to,
+                message=text,
+                credentials=self._credentials,
+                cfg={"phone_number_id": ""},
+            )
+            return "sent"
+        except PermissionError:
+            return "skipped_missing_credentials"
 
     def _send_telegram(self, text: str) -> str:
         chat_id = self.settings.telegram_chat_id.strip()
@@ -281,12 +353,26 @@ class NotificationService:
         message: str,
         *,
         severity: str = "info",
+        priority: str | None = None,
+        dedup_key: str = "",
+        quiet_hhmm_override: str | None = None,
         confidential: bool = False,
         metadata: dict[str, Any] | None = None,
         announce: bool | None = None,
     ) -> dict[str, Any]:
         """Persist in-app notification, emit event bus message, and dispatch enabled external/TTS channels."""
         ev_type = event_type.strip().lower() or "task_finished"
+        eff_priority = (priority or "").strip().lower()
+        if eff_priority not in PRIORITY_RANK:
+            eff_priority = (
+                "critical"
+                if severity == "critical"
+                else "high"
+                if severity in {"high", "warning", "medium"}
+                else "low"
+                if severity == "low"
+                else "normal"
+            )
         is_confidential = bool(confidential or ev_type in CONFIDENTIAL_EVENT_TYPES)
         nid = f"ntf_{uuid.uuid4().hex[:12]}"
         now = datetime.now(UTC).isoformat()
@@ -295,23 +381,58 @@ class NotificationService:
         clean_title = self._redactor.inspect_output(title)
         clean_msg = self._redactor.inspect_output(message)
 
+        dedup_window = max(0, int(self.settings.dedup_window_seconds))
+        dkey = f"{ev_type}:{dedup_key or f'{clean_title}|{clean_msg[:120]}'}"
+        now_mono = time.monotonic()
+        with self._lock:
+            if dedup_window > 0:
+                last_ts = self._recent_dedup.get(dkey)
+                if last_ts is not None and (now_mono - last_ts) < dedup_window:
+                    return {
+                        "id": "",
+                        "deduplicated": True,
+                        "event_type": ev_type,
+                        "title": clean_title,
+                        "priority": eff_priority,
+                        "channels": {"in_app": "deduplicated"},
+                    }
+                self._recent_dedup[dkey] = now_mono
+                if len(self._recent_dedup) > 500:
+                    cutoff = now_mono - dedup_window
+                    self._recent_dedup = {k: v for k, v in self._recent_dedup.items() if v >= cutoff}
+
+        quiet_now = self._in_quiet_hours(quiet_hhmm_override)
+        suppress_interrupts = quiet_now and not (
+            eff_priority == "critical" and self.settings.quiet_hours_allow_critical
+        )
+        min_ext_rank = PRIORITY_RANK.get(str(self.settings.min_priority_external or "normal").lower(), 1)
+        allow_external_by_priority = PRIORITY_RANK[eff_priority] >= min_ext_rank
+
         channels_status: dict[str, str] = {"in_app": "stored" if self.settings.in_app_enabled else "disabled"}
         desktop_payload: dict[str, Any] = {}
 
         if self.settings.desktop_enabled:
-            desktop_title = "Jarvis Security Alert" if is_confidential else clean_title
-            desktop_body = (
-                "Confidential security finding recorded locally." if is_confidential else clean_msg[:200]
-            )
-            desktop_payload = {"id": nid, "title": desktop_title, "body": desktop_body, "severity": severity}
-            if self._desktop_sender is not None:
-                try:
-                    ok = self._desktop_sender(desktop_payload)
-                    channels_status["desktop"] = "sent" if ok else "failed"
-                except Exception:  # noqa: BLE001
-                    channels_status["desktop"] = "failed"
+            if suppress_interrupts:
+                channels_status["desktop"] = "quiet_hours_suppressed"
             else:
-                channels_status["desktop"] = "queued_ui"
+                desktop_title = "Jarvis Security Alert" if is_confidential else clean_title
+                desktop_body = (
+                    "Confidential security finding recorded locally." if is_confidential else clean_msg[:200]
+                )
+                desktop_payload = {
+                    "id": nid,
+                    "title": desktop_title,
+                    "body": desktop_body,
+                    "severity": severity,
+                }
+                if self._desktop_sender is not None:
+                    try:
+                        ok = self._desktop_sender(desktop_payload)
+                        channels_status["desktop"] = "sent" if ok else "failed"
+                    except Exception:  # noqa: BLE001
+                        channels_status["desktop"] = "failed"
+                else:
+                    channels_status["desktop"] = "queued_ui"
 
         offline_only = bool(self._connectivity.offline_only) if self._connectivity is not None else False
         ext_title, ext_body = self._safe_external_summary(
@@ -325,6 +446,10 @@ class NotificationService:
         if self.settings.telegram_enabled:
             if offline_only:
                 channels_status["telegram"] = "skipped_offline"
+            elif suppress_interrupts:
+                channels_status["telegram"] = "quiet_hours_suppressed"
+            elif not allow_external_by_priority:
+                channels_status["telegram"] = "skipped_low_priority"
             else:
                 try:
                     channels_status["telegram"] = self._send_telegram(f"{ext_title}\n\n{ext_body}")
@@ -334,11 +459,28 @@ class NotificationService:
         if self.settings.email_enabled:
             if offline_only:
                 channels_status["email"] = "skipped_offline"
+            elif suppress_interrupts:
+                channels_status["email"] = "quiet_hours_suppressed"
+            elif not allow_external_by_priority:
+                channels_status["email"] = "skipped_low_priority"
             else:
                 try:
                     channels_status["email"] = self._send_email(ext_title, ext_body)
                 except Exception:  # noqa: BLE001
                     channels_status["email"] = "failed"
+
+        if self.settings.whatsapp_enabled:
+            if offline_only:
+                channels_status["whatsapp"] = "skipped_offline"
+            elif suppress_interrupts:
+                channels_status["whatsapp"] = "quiet_hours_suppressed"
+            elif not allow_external_by_priority:
+                channels_status["whatsapp"] = "skipped_low_priority"
+            else:
+                try:
+                    channels_status["whatsapp"] = self._send_whatsapp(f"{ext_title}\n\n{ext_body}")
+                except Exception:  # noqa: BLE001
+                    channels_status["whatsapp"] = "failed"
 
         should_tts = (
             announce
@@ -352,7 +494,9 @@ class NotificationService:
             )
         )
         tts_payload: dict[str, Any] = {}
-        if should_tts and self._voice is not None:
+        if should_tts and suppress_interrupts:
+            channels_status["tts"] = "quiet_hours_suppressed"
+        elif should_tts and self._voice is not None:
             if not getattr(getattr(self._voice, "settings", None), "voice_enabled", True):
                 channels_status["tts"] = "voice_disabled"
             else:
@@ -380,6 +524,7 @@ class NotificationService:
                 except Exception:  # noqa: BLE001
                     channels_status["tts"] = "failed"
 
+        merged_meta = {**(metadata or {}), "priority": eff_priority}
         if self.settings.in_app_enabled:
             self._db.execute(
                 """
@@ -396,7 +541,7 @@ class NotificationService:
                     severity,
                     1 if is_confidential else 0,
                     json.dumps(channels_status),
-                    json.dumps(metadata or {}),
+                    json.dumps(merged_meta),
                     now,
                 ),
             )
@@ -407,12 +552,13 @@ class NotificationService:
             "title": clean_title,
             "message": clean_msg,
             "severity": severity,
+            "priority": eff_priority,
             "confidential": is_confidential,
             "read": False,
             "channels": channels_status,
             "desktop": desktop_payload or None,
             "audio": tts_payload or None,
-            "metadata": metadata or {},
+            "metadata": merged_meta,
             "created_at": now,
         }
         if self._bus is not None:

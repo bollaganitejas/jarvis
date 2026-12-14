@@ -236,10 +236,15 @@ class OllamaEngine(InferenceEngine):
         except httpx.HTTPError as exc:
             raise EngineConnectionError(f"Ollama streaming failure at {self._host}: {exc}") from exc
 
+    def _probe_timeout(self, cap: float) -> float:
+        """Cap lightweight control/health requests by the configured engine timeout."""
+        configured = float(self._timeout)
+        return max(0.05, min(cap, configured)) if configured > 0 else cap
+
     def list_models(self) -> list[str]:
         try:
             with self._client() as client:
-                resp = client.get("/api/tags", timeout=5.0)
+                resp = client.get("/api/tags", timeout=self._probe_timeout(5.0))
                 if resp.status_code >= 400:
                     return []
                 data = resp.json()
@@ -304,7 +309,7 @@ class OllamaEngine(InferenceEngine):
         """Query `/api/ps` returning local models currently pinned in RAM/VRAM."""
         try:
             with self._client() as client:
-                resp = client.get("/api/ps", timeout=1.5)
+                resp = client.get("/api/ps", timeout=self._probe_timeout(1.5))
                 if resp.status_code >= 400:
                     return []
                 data = resp.json()
@@ -322,7 +327,7 @@ class OllamaEngine(InferenceEngine):
                 resp = client.post(
                     "/api/chat",
                     json={"model": model_name, "messages": [], "keep_alive": 0},
-                    timeout=1.5,
+                    timeout=self._probe_timeout(1.5),
                 )
                 return resp.status_code < 400
         except httpx.HTTPError:
@@ -331,7 +336,7 @@ class OllamaEngine(InferenceEngine):
     def health(self) -> bool:
         try:
             with self._client() as client:
-                resp = client.get("/api/tags", timeout=2.0)
+                resp = client.get("/api/tags", timeout=self._probe_timeout(2.0))
                 return resp.status_code == 200
         except httpx.HTTPError:
             return False

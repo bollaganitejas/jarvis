@@ -13,8 +13,9 @@ from jarvis.plugins.manager import PluginContext, PluginManager
 from jarvis.plugins.manifest import PluginDefinition, PluginManifest, PluginValidationError
 from jarvis.security import Capability, GuardrailsEngine, RedactionMode, safe_http_request
 
-_MUTATING_ACTIONS = {"create_issue", "send_email", "create_event", "send_message"}
+_MUTATING_ACTIONS = {"create_issue", "send_email", "create_event", "send_message", "send"}
 _LINK_HREF_RE = re.compile(r'href=["\']([^"\']+)["\']', re.IGNORECASE)
+_PHONE_RE = re.compile(r"^\+?\d{7,15}$")
 
 
 class _TextHTMLParser(HTMLParser):
@@ -246,6 +247,159 @@ def _handle_telegram(args: dict[str, Any], cfg: dict[str, Any], ctx: PluginConte
     return {"chat_id": chat_id, "sent": True, "response": res}
 
 
+def _resolve_whatsapp_creds(credentials: Any, cfg: dict[str, Any]) -> tuple[str, str]:
+    token = ""
+    phone_id = str(cfg.get("phone_number_id") or "").strip()
+    if credentials is not None:
+        token = str(credentials.get_tool_credential("whatsapp", "WHATSAPP_ACCESS_TOKEN") or "").strip()
+        if not phone_id:
+            phone_id = str(
+                credentials.get_tool_credential("whatsapp", "WHATSAPP_PHONE_NUMBER_ID") or ""
+            ).strip()
+    if not token:
+        token = os.environ.get("WHATSAPP_ACCESS_TOKEN", "").strip()
+    if not phone_id:
+        phone_id = os.environ.get("WHATSAPP_PHONE_NUMBER_ID", "").strip()
+    return token, phone_id
+
+
+def whatsapp_connection_status(
+    *,
+    enabled: bool,
+    credentials: Any,
+    cfg: dict[str, Any],
+    offline_only: bool = False,
+) -> dict[str, Any]:
+    token, phone_id = _resolve_whatsapp_creds(credentials, cfg)
+    has_creds = bool(token and phone_id)
+    verified = bool(cfg.get("last_verified_ok", False)) and has_creds
+    if not enabled:
+        state = "disabled"
+    elif offline_only:
+        state = "blocked_offline"
+    elif not has_creds:
+        state = "unconfigured"
+    elif verified:
+        state = "connected"
+    else:
+        state = "configured_untested"
+    return {
+        "status": state,
+        "enabled": enabled,
+        "configured": has_creds,
+        "verified": verified,
+        "phone_number_id_set": bool(phone_id),
+        "access_token_set": bool(token),
+        "offline_only": offline_only,
+        "verified_at": str(cfg.get("last_verified_at") or ""),
+        "official_api": "Meta WhatsApp Business Platform Cloud API (graph.facebook.com)",
+    }
+
+
+def send_whatsapp_cloud_message(
+    *,
+    to: str,
+    message: str,
+    credentials: Any,
+    cfg: dict[str, Any],
+    transport: Any = None,
+) -> dict[str, Any]:
+    clean_to = re.sub(r"[\s\-()]+", "", to.strip())
+    if not _PHONE_RE.match(clean_to):
+        raise PluginValidationError(
+            "WhatsApp recipient must be a valid phone number (7-15 digits, e.g. +14155551234)."
+        )
+    token, phone_id = _resolve_whatsapp_creds(credentials, cfg)
+    if not token or not phone_id:
+        raise PermissionError(
+            "WhatsApp Cloud API requires official credentials: "
+            "WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID."
+        )
+    redactor = GuardrailsEngine(mode=RedactionMode.REDACT, scan_input=False, scan_output=True)
+    safe_body = redactor.inspect_output(message.strip())
+    if not safe_body:
+        raise PluginValidationError("WhatsApp message cannot be empty.")
+
+    resp = safe_http_request(
+        "POST",
+        f"https://graph.facebook.com/v20.0/{phone_id}/messages",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        json={
+            "messaging_product": "whatsapp",
+            "to": clean_to.lstrip("+"),
+            "type": "text",
+            "text": {"body": safe_body[:1000]},
+        },
+        transport=transport,
+    )
+    resp.raise_for_status()
+    return {"sent": True, "to": clean_to, "official_api": "meta_cloud", "response": resp.json()}
+
+
+def _whatsapp_needs_approval(args: dict[str, Any]) -> bool:
+    return str(args.get("action") or "status").lower() == "send"
+
+
+def _handle_whatsapp_notifications(
+    args: dict[str, Any], cfg: dict[str, Any], ctx: PluginContext
+) -> dict[str, Any]:
+    action = str(args.get("action") or "status").lower()
+    offline_only = bool(ctx.connectivity.offline_only) if ctx.connectivity is not None else False
+    if action == "status":
+        return whatsapp_connection_status(
+            enabled=True,
+            credentials=ctx.credentials,
+            cfg=cfg,
+            offline_only=offline_only,
+        )
+
+    token, phone_id = _resolve_whatsapp_creds(ctx.credentials, cfg)
+    if not token or not phone_id:
+        raise PermissionError(
+            "WhatsApp Business API credentials not configured "
+            "(WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID)."
+        )
+    transport = _resolve_transport(ctx)
+    if action == "test_connection":
+        resp = safe_http_request(
+            "GET",
+            f"https://graph.facebook.com/v20.0/{phone_id}",
+            headers={"Authorization": f"Bearer {token}"},
+            transport=transport,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        now_iso = str(payload.get("verified_at") or os.environ.get("JARVIS_NOW") or "")
+        if not now_iso:
+            from datetime import UTC, datetime
+
+            now_iso = datetime.now(UTC).isoformat()
+        ctx.update_plugin_config(
+            "whatsapp_notifications",
+            {"last_verified_ok": True, "last_verified_at": now_iso, "phone_number_id": phone_id},
+        )
+        return {
+            "connected": True,
+            "verified": True,
+            "phone_number_id": phone_id,
+            "display_phone_number": payload.get("display_phone_number", ""),
+            "verified_name": payload.get("verified_name", ""),
+        }
+
+    if action == "send":
+        recipient = str(args.get("to") or cfg.get("default_recipient") or "").strip()
+        msg = str(args.get("message") or "").strip()
+        return send_whatsapp_cloud_message(
+            to=recipient,
+            message=msg,
+            credentials=ctx.credentials,
+            cfg=cfg,
+            transport=transport,
+        )
+
+    raise PluginValidationError(f"Unsupported WhatsApp Notifications action: '{action}'.")
+
+
 def ensure_builtin_online_plugins(manager: PluginManager) -> None:
     """Register connected online plugins (#7-#11) cleanly on PluginManager."""
     definitions = [
@@ -377,3 +531,49 @@ def ensure_builtin_online_plugins(manager: PluginManager) -> None:
     ]
     for d in definitions:
         manager.register(d)
+
+    # Register official Meta WhatsApp Business Platform API plugin disabled until configured
+    manager.register(
+        PluginDefinition(
+            manifest=PluginManifest(
+                id="whatsapp_notifications",
+                name="WhatsApp Notifications",
+                description=(
+                    "Optional Meta WhatsApp Business Platform Cloud API alerts for task completion "
+                    "and critical notifications (disabled until configured & verified)."
+                ),
+                category="communication",
+                offline_capable=False,
+                requires_internet=True,
+                permissions=[
+                    "Official Meta Graph API network send (secrets & confidential evidence redacted)",
+                    "Manual message sends require HITL confirmation",
+                ],
+                required_capabilities=[Capability.CHANNEL_SEND.value, Capability.NETWORK.value],
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["status", "test_connection", "send"]},
+                        "to": {"type": "string"},
+                        "message": {"type": "string"},
+                    },
+                },
+                config_schema={
+                    "type": "object",
+                    "properties": {
+                        "phone_number_id": {"type": "string"},
+                        "default_recipient": {"type": "string"},
+                    },
+                },
+                default_config={
+                    "phone_number_id": "",
+                    "default_recipient": "",
+                    "last_verified_ok": False,
+                    "last_verified_at": "",
+                },
+            ),
+            handler=_handle_whatsapp_notifications,
+            requires_approval_fn=_whatsapp_needs_approval,
+        ),
+        default_enabled=False,
+    )

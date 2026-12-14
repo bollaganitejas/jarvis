@@ -35,3 +35,7 @@ logs/
 Thumbs.db
 desktop.ini
 *.swp
+
+# Local release/backup archives
+*.zip
+application.zip

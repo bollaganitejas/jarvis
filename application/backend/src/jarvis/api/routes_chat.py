@@ -14,6 +14,8 @@ from fastapi.responses import StreamingResponse
 from jarvis.api.middleware import authenticate_websocket
 from jarvis.api.schemas import (
     ChatCompletionRequest,
+    DiagnosticsRecoveryRequest,
+    DiagnosticsUnloadRequest,
     ModelActionRequest,
     ProviderCredentialRequest,
     ProviderToggleRequest,
@@ -525,5 +527,41 @@ def create_chat_router(container: RuntimeContainer) -> APIRouter:
         except Exception as exc:
             await websocket.send_json({"type": "error", "message": str(exc)})
             await websocket.close(code=1011)
+
+    @router.get("/v1/diagnostics")
+    def run_self_diagnostics() -> dict[str, Any]:
+        if container.diagnostics_service is None:
+            raise HTTPException(status_code=503, detail="Diagnostics service unavailable.")
+        return container.diagnostics_service.run_check()
+
+    @router.post("/v1/diagnostics/unload-models")
+    def unload_models(req: DiagnosticsUnloadRequest | None = None) -> dict[str, Any]:
+        if container.diagnostics_service is None:
+            raise HTTPException(status_code=503, detail="Diagnostics service unavailable.")
+        return container.diagnostics_service.unload_loaded_models(
+            target_model=req.model if req is not None else ""
+        )
+
+    @router.post("/v1/diagnostics/recover")
+    def recover_system(req: DiagnosticsRecoveryRequest) -> Any:
+        if container.diagnostics_service is None:
+            raise HTTPException(status_code=503, detail="Diagnostics service unavailable.")
+        try:
+            res = container.diagnostics_service.recover(
+                req.action,
+                target=req.target,
+                approved_id=req.approved_id,
+            )
+            if res.get("approval_required"):
+                from fastapi.responses import JSONResponse
+
+                return JSONResponse(status_code=202, content=res)
+            return res
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return router

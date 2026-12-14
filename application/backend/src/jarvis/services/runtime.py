@@ -11,11 +11,13 @@ from jarvis.agents import (
     AgentScheduler,
     ensure_builtin_agents,
 )
+from jarvis.agents.orchestrator import AutonomousTaskOrchestrator
 from jarvis.channels import ChannelGateway, ChannelMessage, ensure_builtin_channels
 from jarvis.core.config import JarvisConfig, load_config
 from jarvis.core.container import RuntimeContainer
 from jarvis.core.registry import AgentRegistry
 from jarvis.db import DatabaseManager
+from jarvis.desktop import WindowsDesktopService, register_desktop_plugin
 from jarvis.engines import (
     ConnectivityService,
     InferencePipeline,
@@ -34,6 +36,7 @@ from jarvis.memory import (
     HybridSearch,
     IngestionPipeline,
     KnowledgeGraphMemory,
+    KnowledgeIntelligenceService,
     LocalFactStore,
     SQLiteFTSMemory,
     SyncEngine,
@@ -59,7 +62,9 @@ from jarvis.security import (
 )
 from jarvis.security_research import SecurityResearchService
 from jarvis.services.analytics import AnalyticsService
+from jarvis.services.diagnostics import SelfDiagnosticsService
 from jarvis.services.notifications import NotificationService
+from jarvis.services.proactive import ProactiveAssistantService
 from jarvis.skills import SkillManager
 from jarvis.speech import VoiceController, ensure_builtin_speech
 from jarvis.tools import ToolExecutionContext, ToolExecutor, ensure_builtin_tools
@@ -283,6 +288,61 @@ def build_runtime(
     container.register_cleanup(container.security_research.close)
     container.plugin_manager._security_research = container.security_research
     ensure_builtin_security_plugins(container.plugin_manager)
+    container.knowledge_service = KnowledgeIntelligenceService(
+        db=db_manager.knowledge,
+        memory_store=container.memory_store,
+        fact_store=container.fact_store,
+        graph_store=container.knowledge_store,
+        ingestion=container.ingestion_pipeline,
+        hybrid_search=container.hybrid_search,
+        approval_store=container.approval_store,
+        audit_logger=container.audit_logger,
+        connectivity=container.connectivity,
+        pipeline=container.pipeline,
+        bus=container.bus,
+    )
+    container.desktop_service = WindowsDesktopService(
+        home=container.home,
+        config=resolved_cfg,
+        approval_store=container.approval_store,
+        audit_logger=container.audit_logger,
+        bus=container.bus,
+        notification_service=container.notification_service,
+        knowledge_service=container.knowledge_service,
+        hardware=container.hardware,
+        working_dir=tool_ctx.working_dir,
+    )
+    tool_ctx.desktop_service = container.desktop_service
+    container.plugin_manager._knowledge_service = container.knowledge_service
+    container.plugin_manager._desktop_service = container.desktop_service
+    register_desktop_plugin(container.plugin_manager, container.desktop_service)
+    container.orchestrator = AutonomousTaskOrchestrator(
+        db=db_manager.core,
+        agent_factory=_build_agent,
+        pipeline=container.pipeline,
+        tool_executor=container.tool_executor,
+        approval_store=container.approval_store,
+        audit_logger=container.audit_logger,
+        notification_service=container.notification_service,
+        bus=container.bus,
+        config=resolved_cfg,
+        desktop_service=container.desktop_service,
+        max_concurrent_tasks=1,
+    )
+    container.proactive_service = ProactiveAssistantService(
+        db=db_manager.core,
+        notification_service=container.notification_service,
+        approval_store=container.approval_store,
+        audit_logger=container.audit_logger,
+        bus=container.bus,
+        hardware=container.hardware,
+        desktop_service=container.desktop_service,
+        plugin_manager=container.plugin_manager,
+        task_scheduler=container.task_scheduler,
+        orchestrator=container.orchestrator,
+        knowledge_service=container.knowledge_service,
+        home=container.home,
+    )
     container.voice_controller = VoiceController(
         home=container.home,
         bus=container.bus,
@@ -294,11 +354,16 @@ def build_runtime(
         notification_service=container.notification_service,
         security_research=container.security_research,
         memory_store=container.memory_store,
+        knowledge_service=container.knowledge_service,
+        desktop_service=container.desktop_service,
         task_scheduler=container.task_scheduler,
         agent_manager=container.agent_manager,
         hardware=container.hardware,
         config=resolved_cfg,
     )
+    container.voice_controller._proactive = container.proactive_service
+    container.diagnostics_service = SelfDiagnosticsService(container)
+    container.voice_controller._diagnostics = container.diagnostics_service
     container.register_cleanup(container.voice_controller.shutdown)
     container.notification_service.attach_voice_controller(container.voice_controller)
 

@@ -397,12 +397,212 @@ describe("Jarvis Frontend Utilities & App", () => {
     vi.spyOn(jarvisApi, "traces").mockResolvedValue({ traces: [] });
     vi.spyOn(jarvisApi, "sessions").mockResolvedValue({ sessions: [] });
     vi.spyOn(jarvisApi, "connectors").mockResolvedValue({ connectors: [] });
+    vi.spyOn(jarvisApi, "connectorsCatalog").mockResolvedValue({ connectors: [] });
     vi.spyOn(jarvisApi, "uploadedFiles").mockResolvedValue({ files: [] });
+    vi.spyOn(jarvisApi, "personalSkills").mockResolvedValue({ skills: [] });
+    vi.spyOn(jarvisApi, "proactiveReminders").mockResolvedValue({ reminders: [] });
+    vi.spyOn(jarvisApi, "diagnostics").mockResolvedValue({
+      overall_status: "healthy",
+      checked_at: "2026-12-14T10:00:00Z",
+      offline_status: { status: "offline_only", offline_only: true, internet_reachable: false },
+      resource_constrained: false,
+      warnings: [],
+      suggested_fixes: [
+        {
+          id: "fix_refresh_runtime",
+          title: "Restart runtime probes & skill caches",
+          description: "Re-probe connectivity and reload skills.",
+          action: "refresh_runtime",
+          requires_approval: true,
+          manual_only: false,
+        },
+      ],
+      recent_restarts: [],
+      checks: {
+        backend: { status: "ok", uptime_seconds: 12 },
+        frontend: { status: "ok", built: true },
+        database: { status: "ok", connected: true, stores: { core: {}, knowledge: {} } },
+        ollama: { status: "ok", running: true, installed_count: 2 },
+        current_model: { status: "ok", assistant_model: "qwen2.5:3b", recommended_device: "gpu" },
+        gpu: { status: "ok", available: true, name: "NVIDIA GeForce GTX 1650", vram_total_gb: 4, vram_used_gb: 0.9 },
+        ram: { status: "ok", ram_total_gb: 8, ram_available_gb: 4.2, memory_load_pct: 48 },
+        cpu: { status: "ok", cpu_cores: 8, cpu_load_pct: 12 },
+        disk: { status: "ok", disk_free_gb: 300, disk_used_pct: 40 },
+        microphone: { status: "ok", count: 1 },
+        speaker: { status: "ok", count: 1 },
+        voice_engine: { status: "ok", stt_backend: "faster_whisper", tts_backend: "piper", state: "idle" },
+        plugins: { status: "ok", total: 16, enabled: 15, error_count: 0 },
+        agents: { status: "ok", total: 2, active: 0, error_count: 0 },
+        background_tasks: { status: "ok", orchestrator_running: 0, scheduled_tasks: 0 },
+        recent_errors: { status: "ok", count: 0, items: [] },
+      },
+    });
+    vi.spyOn(jarvisApi, "notifications").mockResolvedValue({ notifications: [], unread_count: 0 });
+    vi.spyOn(jarvisApi, "notificationSettings").mockResolvedValue({
+      in_app_enabled: true,
+      desktop_enabled: true,
+      telegram_enabled: false,
+      telegram_chat_id: "",
+      email_enabled: false,
+      email_to: "",
+      smtp_host: "",
+      smtp_port: 587,
+      smtp_user: "",
+      smtp_use_tls: true,
+      tts_announce: false,
+      whatsapp_enabled: false,
+      whatsapp_to: "",
+      quiet_hours_enabled: false,
+      quiet_hours_start: "22:00",
+      quiet_hours_end: "07:00",
+      quiet_hours_allow_critical: true,
+      min_priority_external: "normal",
+      dedup_window_seconds: 300,
+    });
+    vi.spyOn(jarvisApi, "knowledgeOverview").mockResolvedValue({
+      online: true,
+      offline_only: false,
+      counts: {
+        memories: 1,
+        approved_memories: 1,
+        pending_memories: 0,
+        bookmarks: 1,
+        bookmarks_indexed: 1,
+        documents: 1,
+        directories: 0,
+      },
+      collections: ["development"],
+      tags: ["fastapi"],
+      projects: ["jarvis"],
+      recent_bookmarks: [],
+      recent_memories: [],
+    });
+    vi.spyOn(jarvisApi, "knowledgeBookmarks").mockResolvedValue({ bookmarks: [] });
+    vi.spyOn(jarvisApi, "knowledgeMemories").mockResolvedValue({ memories: [] });
+    vi.spyOn(jarvisApi, "knowledgeDocuments").mockResolvedValue({ documents: [] });
+    vi.spyOn(jarvisApi, "knowledgeDirectories").mockResolvedValue({ directories: [] });
+    vi.spyOn(jarvisApi, "desktopStatus").mockResolvedValue({
+      platform: "Windows",
+      emergency_stop: false,
+      emergency_reason: "",
+      emergency_triggered_at: "",
+      authorized_dirs: ["D:/jarvis"],
+      allowed_apps: { vscode: ["code"], notepad: ["notepad.exe"] },
+      configured_websites: { github: "https://github.com" },
+      selected_processes: ["python.exe"],
+      allow_clipboard: false,
+      allow_screenshots: false,
+      workflows: [{ id: "project_tests", name: "Run Project Tests", description: "", cwd: "D:/jarvis" }],
+    });
+    vi.spyOn(jarvisApi, "desktopMetrics").mockResolvedValue({
+      platform: "windows",
+      cpu_brand: "Intel Core i5",
+      cpu_cores: 8,
+      cpu_load_pct: 12.5,
+      ram_total_gb: 8,
+      ram_available_gb: 4.2,
+      memory_load_pct: 48,
+      gpu: {
+        vendor: "nvidia",
+        name: "NVIDIA GeForce GTX 1650",
+        vram_total_gb: 4,
+        vram_used_gb: 0.9,
+        utilization_pct: 18,
+      },
+      disks: [{ drive: "D:\\", total_gb: 500, used_gb: 200, free_gb: 300, used_pct: 40 }],
+      offline_capable: true,
+    });
+    vi.spyOn(jarvisApi, "desktopProcesses").mockResolvedValue({
+      processes: [
+        { name: "python.exe", pid: 9012, session: "Console", memory_kb: 4096, protected: false },
+        { name: "csrss.exe", pid: 500, session: "Services", memory_kb: 2048, protected: true },
+      ],
+    });
+    vi.spyOn(jarvisApi, "desktopWindows").mockResolvedValue({
+      windows: [{ hwnd: 4242, title: "VS Code - Jarvis", pid: 9012 }],
+    });
+    vi.spyOn(jarvisApi, "desktopNotifications").mockResolvedValue({
+      notifications: [],
+      windows_source_status: "ok",
+    });
+    vi.spyOn(jarvisApi, "orchestratorTasks").mockResolvedValue({
+      tasks: [],
+      controls: {
+        global_paused: false,
+        emergency_stop: false,
+        emergency_reason: "",
+        max_concurrent_tasks: 1,
+        active_tasks: 0,
+        active_task_ids: [],
+        sequential_mode: true,
+        updated_at: "2026-12-14T10:00:00Z",
+      },
+    });
     vi.spyOn(jarvisApi, "toolsCatalog").mockResolvedValue({ tools: [] });
     vi.spyOn(jarvisApi, "memorySearch").mockResolvedValue({ hits: [], facts: [] });
     vi.spyOn(jarvisApi, "facts").mockResolvedValue({ facts: [] });
     vi.spyOn(jarvisApi, "memoryGraph").mockResolvedValue({ entities: [], relations: [] });
     vi.spyOn(jarvisApi, "plugins").mockResolvedValue({ plugins: [], count: 0 });
+    vi.spyOn(jarvisApi, "personalSkills").mockResolvedValue({ skills: [] });
+    vi.spyOn(jarvisApi, "proactiveReminders").mockResolvedValue({ reminders: [] });
+    vi.spyOn(jarvisApi, "diagnostics").mockResolvedValue({
+      overall_status: "healthy",
+      checked_at: "2026-12-14T10:00:00Z",
+      offline_status: { status: "offline_only", offline_only: true, internet_reachable: false },
+      resource_constrained: false,
+      warnings: [],
+      suggested_fixes: [
+        {
+          id: "fix_refresh_runtime",
+          title: "Restart runtime probes & skill caches",
+          description: "Re-probe connectivity and reload skills.",
+          action: "refresh_runtime",
+          requires_approval: true,
+          manual_only: false,
+        },
+      ],
+      recent_restarts: [],
+      checks: {
+        backend: { status: "ok", uptime_seconds: 12 },
+        frontend: { status: "ok", built: true },
+        database: { status: "ok", connected: true, stores: { core: {}, knowledge: {} } },
+        ollama: { status: "ok", running: true, installed_count: 2 },
+        current_model: { status: "ok", assistant_model: "qwen2.5:3b", recommended_device: "gpu" },
+        gpu: { status: "ok", available: true, name: "NVIDIA GeForce GTX 1650", vram_total_gb: 4, vram_used_gb: 0.9 },
+        ram: { status: "ok", ram_total_gb: 8, ram_available_gb: 4.2, memory_load_pct: 48 },
+        cpu: { status: "ok", cpu_cores: 8, cpu_load_pct: 12 },
+        disk: { status: "ok", disk_free_gb: 300, disk_used_pct: 40 },
+        microphone: { status: "ok", count: 1 },
+        speaker: { status: "ok", count: 1 },
+        voice_engine: { status: "ok", stt_backend: "faster_whisper", tts_backend: "piper", state: "idle" },
+        plugins: { status: "ok", total: 16, enabled: 15, error_count: 0 },
+        agents: { status: "ok", total: 2, active: 0, error_count: 0 },
+        background_tasks: { status: "ok", orchestrator_running: 0, scheduled_tasks: 0 },
+        recent_errors: { status: "ok", count: 0, items: [] },
+      },
+    });
+    vi.spyOn(jarvisApi, "notifications").mockResolvedValue({ notifications: [], unread_count: 0 });
+    vi.spyOn(jarvisApi, "notificationSettings").mockResolvedValue({
+      in_app_enabled: true,
+      desktop_enabled: true,
+      telegram_enabled: false,
+      telegram_chat_id: "",
+      email_enabled: false,
+      email_to: "",
+      smtp_host: "",
+      smtp_port: 587,
+      smtp_user: "",
+      smtp_use_tls: true,
+      tts_announce: false,
+      whatsapp_enabled: false,
+      whatsapp_to: "",
+      quiet_hours_enabled: false,
+      quiet_hours_start: "22:00",
+      quiet_hours_end: "07:00",
+      quiet_hours_allow_critical: true,
+      min_priority_external: "normal",
+      dedup_window_seconds: 300,
+    });
     vi.spyOn(jarvisApi, "skills").mockResolvedValue({
       skills: [
         {
@@ -497,5 +697,691 @@ describe("Jarvis Frontend Utilities & App", () => {
       });
       expect(document.body.textContent?.length).toBeGreaterThan(20);
     }
+  });
+
+  it("renders Knowledge Base tabs, preserves original bookmark URLs, filters collections, and supports search & preview", async () => {
+    window.history.pushState({}, "", "/knowledge");
+    vi.spyOn(jarvisApi, "info").mockResolvedValue({
+      name: "Jarvis",
+      version: "0.1.0",
+      default_model: "qwen2.5:3b",
+      default_engine: "ollama",
+      default_agent: "simple",
+      security_profile: "personal",
+      guardrail_mode: "redact",
+      analytics_enabled: false,
+      a2a_enabled: false,
+      hardware: {
+        platform: "Windows-11",
+        cpu_brand: "Test CPU",
+        cpu_cores: 8,
+        ram_gb: 8,
+        gpu_name: "NVIDIA GeForce GTX 1650",
+        vram_gb: 4,
+      },
+      running_engines: ["ollama"],
+      available_engines: ["ollama"],
+      agents: ["simple"],
+      skills_count: 1,
+    });
+    vi.spyOn(jarvisApi, "models").mockResolvedValue({
+      data: [{ id: "qwen2.5:3b", owned_by: "ollama", engine: "ollama" }],
+    });
+    vi.spyOn(jarvisApi, "savings").mockResolvedValue({
+      local_calls: 1,
+      cloud_calls: 0,
+      local_ratio: 1,
+      actual_spend_usd: 0,
+      monthly_spend_usd: 0,
+      monthly_budget_usd: 50,
+      budget_utilization_pct: 0,
+      budget_exceeded: false,
+      estimated_savings_usd: 0,
+    });
+    vi.spyOn(jarvisApi, "pendingApprovals").mockResolvedValue({ pending: [] });
+    vi.spyOn(jarvisApi, "notifications").mockResolvedValue({ notifications: [], unread_count: 0 });
+    vi.spyOn(jarvisApi, "modelsHealth").mockResolvedValue({
+      ollama: {
+        host: "http://127.0.0.1:11434",
+        running: true,
+        installed_models: ["qwen2.5:3b"],
+        loaded_models: [],
+        single_model_guard: true,
+        max_concurrent_local: 1,
+        cpu_fallback_enabled: true,
+      },
+      hardware: {
+        platform: "windows",
+        cpu_cores: 8,
+        ram_gb: 8,
+        gpu_name: "NVIDIA GeForce GTX 1650",
+        vram_gb: 4,
+        recommended_local_model: "qwen2.5:3b",
+      },
+      configured_models: {},
+      cloud_providers: {
+        google: { enabled: true, has_api_key: false, available_now: false, note: "" },
+        anthropic: { enabled: false, has_api_key: false, optional_future: true },
+      },
+    });
+    vi.spyOn(jarvisApi, "runtimeStatus").mockResolvedValue({
+      status: "online",
+      offline_only: false,
+      internet_reachable: true,
+      default_model: "qwen2.5:3b",
+      fallback_model: "qwen2.5:3b",
+      task_routes: {},
+      per_agent_models: {},
+      enabled_providers: { ollama: true },
+    });
+    vi.spyOn(jarvisApi, "voiceStatus").mockResolvedValue({
+      state: "idle",
+      follow_up_active: false,
+      follow_up_until: 0,
+      last_wake_at: 0,
+      last_transcript: "",
+      last_response: "",
+      pending_confirmations: [],
+      settings: {
+        voice_enabled: true,
+        wake_word_enabled: true,
+        wake_phrases: ["hey jarvis"],
+        wake_sensitivity: 0.5,
+        stt_backend: "faster_whisper",
+        tts_backend: "piper",
+        voice: "en_GB-alan-medium",
+        speed: 1,
+        follow_up_window_seconds: 15,
+        barge_in_enabled: true,
+        speak_responses: true,
+      },
+      readiness: {
+        openwakeword: { installed: false, phrases: ["hey jarvis"] },
+        faster_whisper: { installed: false, model_size: "tiny", registered: true },
+        piper: { binary_found: false, voices: [], ready: false, registered: true },
+      },
+    });
+    vi.spyOn(jarvisApi, "knowledgeOverview").mockResolvedValue({
+      online: true,
+      offline_only: false,
+      counts: {
+        memories: 1,
+        approved_memories: 1,
+        pending_memories: 0,
+        bookmarks: 1,
+        bookmarks_indexed: 1,
+        documents: 1,
+        directories: 1,
+      },
+      collections: ["development"],
+      tags: ["fastapi", "docs"],
+      projects: ["jarvis"],
+      recent_bookmarks: [],
+      recent_memories: [],
+    });
+    vi.spyOn(jarvisApi, "knowledgeBookmarks").mockResolvedValue({
+      bookmarks: [
+        {
+          id: "lnk_abc123",
+          original_url: "https://fastapi.tiangolo.com/tutorial/?ref=jarvis",
+          normalized_url: "https://fastapi.tiangolo.com/tutorial/",
+          canonical_url: "https://fastapi.tiangolo.com/tutorial/",
+          domain: "fastapi.tiangolo.com",
+          title: "FastAPI Tutorial",
+          description: "Official FastAPI docs",
+          tags: ["fastapi", "docs"],
+          collection: "development",
+          project: "jarvis",
+          user_notes: "Backend API framework",
+          headings: ["First Steps"],
+          published_at: "",
+          extracted_text: "FastAPI is a modern web framework for building APIs with Python.",
+          status: "content_indexed",
+          last_error: "",
+          content_hash: "deadbeef",
+          chunk_doc_id: "bookmark:lnk_abc123",
+          saved_at: "2026-12-14T10:00:00+00:00",
+          last_metadata_update: "2026-12-14T10:00:05+00:00",
+          last_visited_at: "",
+        },
+      ],
+    });
+    vi.spyOn(jarvisApi, "knowledgeMemories").mockResolvedValue({
+      memories: [
+        {
+          id: "mem_001",
+          category: "project_knowledge",
+          title: "Local First Rule",
+          content: "Use SQLite FTS5 locally before cloud inference.",
+          project: "jarvis",
+          tags: ["architecture"],
+          source: "user",
+          approved: true,
+          approval_id: "",
+          chunk_doc_id: "memory:project_knowledge:mem_001",
+          created_at: 1000,
+          updated_at: 1000,
+        },
+      ],
+    });
+    vi.spyOn(jarvisApi, "knowledgeDocuments").mockResolvedValue({
+      documents: [
+        {
+          doc_id: "upload:guide.pdf",
+          title: "guide.pdf",
+          doc_type: "pdf",
+          source: "upload",
+          url: "",
+          metadata: {},
+          chunk_count: 2,
+          updated_at: 1000,
+          created_at: 1000,
+        },
+      ],
+    });
+    vi.spyOn(jarvisApi, "knowledgeDirectories").mockResolvedValue({ directories: [] });
+    vi.spyOn(jarvisApi, "desktopStatus").mockResolvedValue({
+      platform: "Windows",
+      emergency_stop: false,
+      emergency_reason: "",
+      emergency_triggered_at: "",
+      authorized_dirs: ["D:/jarvis"],
+      allowed_apps: { vscode: ["code"], notepad: ["notepad.exe"] },
+      configured_websites: { github: "https://github.com" },
+      selected_processes: ["python.exe"],
+      allow_clipboard: false,
+      allow_screenshots: false,
+      workflows: [{ id: "project_tests", name: "Run Project Tests", description: "", cwd: "D:/jarvis" }],
+    });
+    vi.spyOn(jarvisApi, "desktopMetrics").mockResolvedValue({
+      platform: "windows",
+      cpu_brand: "Intel Core i5",
+      cpu_cores: 8,
+      cpu_load_pct: 12.5,
+      ram_total_gb: 8,
+      ram_available_gb: 4.2,
+      memory_load_pct: 48,
+      gpu: {
+        vendor: "nvidia",
+        name: "NVIDIA GeForce GTX 1650",
+        vram_total_gb: 4,
+        vram_used_gb: 0.9,
+        utilization_pct: 18,
+      },
+      disks: [{ drive: "D:\\", total_gb: 500, used_gb: 200, free_gb: 300, used_pct: 40 }],
+      offline_capable: true,
+    });
+    vi.spyOn(jarvisApi, "desktopProcesses").mockResolvedValue({
+      processes: [
+        { name: "python.exe", pid: 9012, session: "Console", memory_kb: 4096, protected: false },
+        { name: "csrss.exe", pid: 500, session: "Services", memory_kb: 2048, protected: true },
+      ],
+    });
+    vi.spyOn(jarvisApi, "desktopWindows").mockResolvedValue({
+      windows: [{ hwnd: 4242, title: "VS Code - Jarvis", pid: 9012 }],
+    });
+    vi.spyOn(jarvisApi, "desktopNotifications").mockResolvedValue({
+      notifications: [],
+      windows_source_status: "ok",
+    });
+    vi.spyOn(jarvisApi, "orchestratorTasks").mockResolvedValue({
+      tasks: [],
+      controls: {
+        global_paused: false,
+        emergency_stop: false,
+        emergency_reason: "",
+        max_concurrent_tasks: 1,
+        active_tasks: 0,
+        active_task_ids: [],
+        sequential_mode: true,
+        updated_at: "2026-12-14T10:00:00Z",
+      },
+    });
+    vi.spyOn(jarvisApi, "connectorsCatalog").mockResolvedValue({ connectors: [] });
+    vi.spyOn(jarvisApi, "uploadedFiles").mockResolvedValue({ files: [] });
+    vi.spyOn(jarvisApi, "personalSkills").mockResolvedValue({ skills: [] });
+    vi.spyOn(jarvisApi, "proactiveReminders").mockResolvedValue({ reminders: [] });
+    vi.spyOn(jarvisApi, "diagnostics").mockResolvedValue({
+      overall_status: "healthy",
+      checked_at: "2026-12-14T10:00:00Z",
+      offline_status: { status: "offline_only", offline_only: true, internet_reachable: false },
+      resource_constrained: false,
+      warnings: [],
+      suggested_fixes: [
+        {
+          id: "fix_refresh_runtime",
+          title: "Restart runtime probes & skill caches",
+          description: "Re-probe connectivity and reload skills.",
+          action: "refresh_runtime",
+          requires_approval: true,
+          manual_only: false,
+        },
+      ],
+      recent_restarts: [],
+      checks: {
+        backend: { status: "ok", uptime_seconds: 12 },
+        frontend: { status: "ok", built: true },
+        database: { status: "ok", connected: true, stores: { core: {}, knowledge: {} } },
+        ollama: { status: "ok", running: true, installed_count: 2 },
+        current_model: { status: "ok", assistant_model: "qwen2.5:3b", recommended_device: "gpu" },
+        gpu: { status: "ok", available: true, name: "NVIDIA GeForce GTX 1650", vram_total_gb: 4, vram_used_gb: 0.9 },
+        ram: { status: "ok", ram_total_gb: 8, ram_available_gb: 4.2, memory_load_pct: 48 },
+        cpu: { status: "ok", cpu_cores: 8, cpu_load_pct: 12 },
+        disk: { status: "ok", disk_free_gb: 300, disk_used_pct: 40 },
+        microphone: { status: "ok", count: 1 },
+        speaker: { status: "ok", count: 1 },
+        voice_engine: { status: "ok", stt_backend: "faster_whisper", tts_backend: "piper", state: "idle" },
+        plugins: { status: "ok", total: 16, enabled: 15, error_count: 0 },
+        agents: { status: "ok", total: 2, active: 0, error_count: 0 },
+        background_tasks: { status: "ok", orchestrator_running: 0, scheduled_tasks: 0 },
+        recent_errors: { status: "ok", count: 0, items: [] },
+      },
+    });
+    vi.spyOn(jarvisApi, "notifications").mockResolvedValue({ notifications: [], unread_count: 0 });
+    vi.spyOn(jarvisApi, "notificationSettings").mockResolvedValue({
+      in_app_enabled: true,
+      desktop_enabled: true,
+      telegram_enabled: false,
+      telegram_chat_id: "",
+      email_enabled: false,
+      email_to: "",
+      smtp_host: "",
+      smtp_port: 587,
+      smtp_user: "",
+      smtp_use_tls: true,
+      tts_announce: false,
+      whatsapp_enabled: false,
+      whatsapp_to: "",
+      quiet_hours_enabled: false,
+      quiet_hours_start: "22:00",
+      quiet_hours_end: "07:00",
+      quiet_hours_allow_critical: true,
+      min_priority_external: "normal",
+      dedup_window_seconds: 300,
+    });
+
+    await act(async () => {
+      render(<App />);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Knowledge Base & Hyperlink Engine/i)).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Bookmarks & Links/i }));
+    });
+    await waitFor(() => {
+      expect(screen.getByText("FastAPI Tutorial")).toBeInTheDocument();
+      expect(screen.getByText("https://fastapi.tiangolo.com/tutorial/?ref=jarvis")).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /^Preview$/i }));
+    });
+    expect(screen.getByText(/FastAPI is a modern web framework/i)).toBeInTheDocument();
+
+    // Verify Personal Memory inline editing modal (PATCH /v1/knowledge/memories/{id})
+    const updMemSpy = vi.spyOn(jarvisApi, "updateKnowledgeMemory").mockResolvedValue({
+      id: "mem_001",
+      category: "project_knowledge",
+      title: "Local First Rule",
+      content: "Updated local SQLite FTS5 indexing rule.",
+      project: "jarvis",
+      tags: ["architecture"],
+      source: "user",
+      approved: true,
+      approval_id: "",
+      chunk_doc_id: "memory:project_knowledge:mem_001",
+      created_at: 1000,
+      updated_at: 2000,
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Memories & Notes/i }));
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Local First Rule")).toBeInTheDocument();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /^Edit$/i }));
+    });
+    const memInput = screen.getByLabelText("Edit Memory Content");
+    await act(async () => {
+      fireEvent.change(memInput, { target: { value: "Updated local SQLite FTS5 indexing rule." } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /^Save Memory$/i }));
+    });
+    expect(updMemSpy).toHaveBeenCalledWith(
+      "mem_001",
+      expect.objectContaining({ content: "Updated local SQLite FTS5 indexing rule." })
+    );
+
+    // Verify Windows Desktop Intelligence & Emergency Stop UI on System Monitor (/monitor)
+    window.history.pushState({}, "", "/monitor");
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Windows 11 Desktop Intelligence/i)).toBeInTheDocument();
+      expect(screen.getByText(/4\.2 GB free/i)).toBeInTheDocument();
+      expect(screen.getByText(/JARVIS Self-Diagnostics & Reliability/i)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Run Self-Diagnostics/i })).toBeInTheDocument();
+    });
+    // Verify Screenshot button respects permission gating & renders Approval Required banner cleanly
+    const shotSpy = vi
+      .spyOn(jarvisApi, "desktopScreenshot")
+      .mockResolvedValueOnce({
+        approval_required: true,
+        approval_id: "apr_shot_1",
+        detail: "Capture local Windows desktop screenshot",
+      })
+      .mockResolvedValueOnce({
+        captured: true,
+        path: "D:/jarvis/screenshots/test.png",
+        width: 1920,
+        height: 1080,
+      });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /^Screenshot$/i }));
+    });
+    expect(shotSpy).toHaveBeenNthCalledWith(1, "", false);
+    await waitFor(() => {
+      expect(screen.getByText(/Approval Required:/i)).toBeInTheDocument();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Approve & Execute/i }));
+    });
+    expect(shotSpy).toHaveBeenNthCalledWith(2, "", true);
+
+    // Verify Close Window & Stop non-protected Process trigger HITL approval before executing
+    const winSpy = vi
+      .spyOn(jarvisApi, "controlDesktopWindow")
+      .mockResolvedValueOnce({ approval_required: true, approval_id: "apr_win_1", detail: "Close VS Code" })
+      .mockResolvedValueOnce({ hwnd: 4242, action: "close", applied: true });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /^Close$/i }));
+    });
+    expect(winSpy).toHaveBeenNthCalledWith(1, 4242, "close", false);
+    expect(screen.getByText(/Approval Required:/i)).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Approve & Execute/i }));
+    });
+    expect(winSpy).toHaveBeenNthCalledWith(2, 4242, "close", true);
+
+    const stopProcSpy = vi
+      .spyOn(jarvisApi, "stopDesktopProcess")
+      .mockResolvedValueOnce({ approval_required: true, approval_id: "apr_proc_1", detail: "Stop python.exe" });
+    const stopButtons = screen.getAllByRole("button", { name: /^Stop$/i });
+    expect(stopButtons).toHaveLength(1); // Protected csrss.exe must NOT show a Stop button!
+    await act(async () => {
+      fireEvent.click(stopButtons[0]);
+    });
+    expect(stopProcSpy).toHaveBeenCalledWith(9012, false);
+    expect(screen.getByText(/Approval Required:/i)).toBeInTheDocument();
+
+    const estopSpy = vi.spyOn(jarvisApi, "desktopEmergencyStop").mockResolvedValue({
+      emergency_stop: true,
+      reason: "Emergency stop clicked on System Monitor",
+      terminated_pids: [],
+    });
+    vi.spyOn(jarvisApi, "desktopStatus").mockResolvedValue({
+      platform: "Windows",
+      emergency_stop: true,
+      emergency_reason: "Emergency stop clicked on System Monitor",
+      emergency_triggered_at: "2026-12-14T10:00:00Z",
+      authorized_dirs: ["D:/jarvis"],
+      allowed_apps: { vscode: ["code"] },
+      configured_websites: { github: "https://github.com" },
+      selected_processes: [],
+      allow_clipboard: false,
+      allow_screenshots: false,
+      workflows: [],
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Emergency Stop Desktop/i }));
+    });
+    expect(estopSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(screen.getByText(/DESKTOP EMERGENCY STOP ACTIVE:/i)).toBeInTheDocument();
+    });
+
+    // Verify Autonomous Task Orchestrator & Emergency Stop UI on Tasks (/tasks)
+    const sampleWaitingTask = {
+      id: "task_demo_001",
+      goal: "Update project status summary",
+      plan: { summary: "Decomposed into 2 sequential steps", strategy: "sequential_verified" },
+      steps: [
+        {
+          step_index: 0,
+          id: "step_1",
+          title: "Execute Objective",
+          description: "Update project status summary",
+          agent: "claude_code",
+          tools: ["file_write"],
+          requires_approval: true,
+          approved: false,
+          status: "waiting_for_approval",
+          attempt: 0,
+          max_retries: 1,
+          output: "",
+          verified: false,
+          verification_note: "",
+          error: "",
+          started_at: "2026-12-14T10:01:00Z",
+          completed_at: null,
+        },
+      ],
+      status: "waiting_for_approval" as const,
+      selected_agent: "claude_code",
+      selected_model: "qwen2.5:3b",
+      selected_tools: ["file_write"],
+      progress: 50,
+      total_steps: 2,
+      completed_steps: 1,
+      current_step: 0,
+      retries_used: 0,
+      max_retries: 1,
+      approval_id: "apr_task_1",
+      started_at: "2026-12-14T10:01:00Z",
+      completed_at: null,
+      errors: [],
+      result: "",
+      completion_summary: "",
+      verification: {},
+      created_at: "2026-12-14T10:01:00Z",
+      updated_at: "2026-12-14T10:01:00Z",
+    };
+    const sampleCompletedTask = {
+      ...sampleWaitingTask,
+      status: "completed" as const,
+      approval_id: "",
+      progress: 100,
+      completed_steps: 2,
+      completed_at: "2026-12-14T10:02:00Z",
+      completion_summary: "Completed 'Update project status summary' across 2 verified step(s).",
+      result: "Summary updated cleanly.",
+      verification: { verified: true, checks: ["all_steps_completed_and_verified"] },
+    };
+    vi.spyOn(jarvisApi, "orchestratorTasks")
+      .mockResolvedValueOnce({
+        tasks: [sampleWaitingTask],
+        controls: {
+          global_paused: false,
+          emergency_stop: false,
+          emergency_reason: "",
+          max_concurrent_tasks: 1,
+          active_tasks: 0,
+          active_task_ids: [],
+          sequential_mode: true,
+          updated_at: "2026-12-14T10:01:00Z",
+        },
+      })
+      .mockResolvedValueOnce({
+        tasks: [sampleCompletedTask],
+        controls: {
+          global_paused: false,
+          emergency_stop: false,
+          emergency_reason: "",
+          max_concurrent_tasks: 1,
+          active_tasks: 0,
+          active_task_ids: [],
+          sequential_mode: true,
+          updated_at: "2026-12-14T10:02:00Z",
+        },
+      })
+      .mockResolvedValue({
+        tasks: [sampleCompletedTask],
+        controls: {
+          global_paused: true,
+          emergency_stop: true,
+          emergency_reason: "Emergency stop clicked in Task Manager",
+          max_concurrent_tasks: 1,
+          active_tasks: 0,
+          active_task_ids: [],
+          sequential_mode: true,
+          updated_at: "2026-12-14T10:03:00Z",
+        },
+      });
+    const approveTaskSpy = vi
+      .spyOn(jarvisApi, "approveAutonomousTask")
+      .mockResolvedValue(sampleCompletedTask);
+    const orchControlSpy = vi
+      .spyOn(jarvisApi, "orchestratorControls")
+      .mockResolvedValue({
+        global_paused: true,
+        emergency_stop: true,
+        emergency_reason: "Emergency stop clicked in Task Manager",
+        max_concurrent_tasks: 1,
+        active_tasks: 0,
+        active_task_ids: [],
+        sequential_mode: true,
+        updated_at: "2026-12-14T10:03:00Z",
+      });
+
+    window.history.pushState({}, "", "/tasks");
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Autonomous Task Orchestrator/i)).toBeInTheDocument();
+      expect(screen.getByText(/Waiting for Approval Checkpoint/i)).toBeInTheDocument();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Approve & Resume/i }));
+    });
+    expect(approveTaskSpy).toHaveBeenCalledWith("task_demo_001", true, "Approved in UI");
+    await waitFor(() => {
+      expect(screen.getByText(/Verified Completion Summary/i)).toBeInTheDocument();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Emergency Stop All/i }));
+    });
+    expect(orchControlSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "emergency_stop" })
+    );
+    await waitFor(() => {
+      expect(screen.getByText(/ORCHESTRATOR EMERGENCY STOP ACTIVE:/i)).toBeInTheDocument();
+    });
+
+    // Verify Plugin Manager (/plugins), Personal Skills (/skills), and Proactive Alerts (/notifications)
+    vi.spyOn(jarvisApi, "plugins").mockResolvedValue({
+      plugins: [
+        {
+          id: "whatsapp_notifications",
+          name: "WhatsApp Notifications",
+          description: "Official Meta WhatsApp Business Cloud API alerts",
+          version: "1.0.0",
+          category: "communication",
+          offline_capable: false,
+          requires_internet: true,
+          permissions: ["Official Meta Graph API network send"],
+          required_capabilities: ["channel_send", "network"],
+          destructive: false,
+          requires_approval: false,
+          input_schema: {},
+          output_schema: {},
+          config_schema: {},
+          config: { phone_number_id: "" },
+          source: "builtin",
+          enabled: false,
+          available_now: false,
+          blocked_by_offline_mode: false,
+          connection_status: {
+            status: "disabled",
+            configured: false,
+            verified: false,
+          },
+          activity_summary: {
+            total_runs: 1,
+            error_count: 1,
+            last_status: "error",
+            last_error: "Missing credentials",
+            last_run_at: "2026-12-14T10:00:00Z",
+          },
+          recent_activity: [
+            {
+              id: 1,
+              plugin_id: "whatsapp_notifications",
+              status: "error",
+              summary: "",
+              error: "Missing credentials",
+              created_at: "2026-12-14T10:00:00Z",
+            },
+          ],
+        },
+      ],
+      count: 1,
+    });
+    window.history.pushState({}, "", "/plugins");
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: /^Plugin Manager$/i })).toBeInTheDocument();
+      expect(screen.getByText(/Last Error: Missing credentials/i)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /^Configure$/i })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Save & Test Meta Connection/i })).toBeInTheDocument();
+    });
+
+    const teachSpy = vi
+      .spyOn(jarvisApi, "createPersonalSkill")
+      .mockResolvedValue({
+        id: "pskill_1",
+        name: "prepare_development_workspace",
+        description: "Dev prep",
+        trigger_phrase: "prepare my development workspace",
+        steps: [{ type: "open_app", app: "vscode", label: "open VS Code", requires_approval: true }],
+        enabled: true,
+        requires_approval: true,
+        last_run_at: null,
+        created_at: "2026-12-14T10:00:00Z",
+        updated_at: "2026-12-14T10:00:00Z",
+      });
+    window.history.pushState({}, "", "/skills");
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: /^Personal Workflow Skills$/i })).toBeInTheDocument();
+    });
+    const teachInput = screen.getByPlaceholderText(/When I say prepare my development workspace/i);
+    await act(async () => {
+      fireEvent.change(teachInput, {
+        target: { value: "When I say prepare my development workspace, open VS Code" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /Teach Skill/i }));
+    });
+    expect(teachSpy).toHaveBeenCalledTimes(1);
+
+    window.history.pushState({}, "", "/notifications");
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Proactive Assistant & Reminders/i)).toBeInTheDocument();
+      expect(screen.getByText(/Official Meta WhatsApp/i)).toBeInTheDocument();
+      expect(screen.getByText(/Quiet Hours/i)).toBeInTheDocument();
+    });
   });
 });

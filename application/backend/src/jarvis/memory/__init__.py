@@ -43,6 +43,13 @@ from jarvis.memory.ingestion import (
     SemanticChunker,
     extract_text_from_file,
 )
+from jarvis.memory.knowledge_engine import (
+    MEMORY_CATEGORIES,
+    KnowledgeIntelligenceService,
+    extract_webpage_data,
+    normalize_url_for_dedup,
+    validate_url_static,
+)
 from jarvis.memory.sessions import Session, SessionCheckpoint, SessionMessage, UnifiedSessionStore
 from jarvis.memory.sync_engine import SyncEngine
 
@@ -64,8 +71,10 @@ __all__ = [
     "HybridSearch",
     "IngestionPipeline",
     "KnowledgeGraphMemory",
+    "KnowledgeIntelligenceService",
     "LocalFactStore",
     "LocalFolderConnector",
+    "MEMORY_CATEGORIES",
     "MemoryBackend",
     "ObsidianConnector",
     "RSSConnector",
@@ -85,8 +94,11 @@ __all__ = [
     "ensure_builtin_connectors",
     "exchange_oauth_code",
     "extract_text_from_file",
+    "extract_webpage_data",
     "get_connector_catalog",
     "inject_memory_context",
+    "normalize_url_for_dedup",
     "reciprocal_rank_fusion",
     "validate_slack_user_token",
+    "validate_url_static",
 ]

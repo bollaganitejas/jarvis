@@ -488,8 +488,22 @@ def _tool_env_inspect(args: dict[str, Any], _ctx: ToolExecutionContext) -> ToolR
     return ToolResult("env_inspect", json.dumps(redacted, indent=2))
 
 
-def _tool_clipboard_read(_args: dict[str, Any], _ctx: ToolExecutionContext) -> ToolResult:
-    return ToolResult("clipboard_read", "Clipboard reading requires desktop GUI host session.", success=False)
+def _tool_clipboard_read(args: dict[str, Any], ctx: ToolExecutionContext) -> ToolResult:
+    if ctx.desktop_service is None:
+        return ToolResult(
+            "clipboard_read",
+            "Clipboard reading requires desktop GUI host session.",
+            success=False,
+        )
+    try:
+        res = ctx.desktop_service.manage_clipboard(
+            action="read",
+            approved=bool(args.get("approved", False)),
+            approval_id=str(args.get("approval_id") or ""),
+        )
+        return ToolResult("clipboard_read", json.dumps(res))
+    except Exception as exc:  # noqa: BLE001
+        return ToolResult("clipboard_read", str(exc), success=False)
 
 
 def _tool_skill_manage(args: dict[str, Any], ctx: ToolExecutionContext) -> ToolResult:

@@ -172,7 +172,10 @@ class BaseAgent(ABC):
                         with collector.step(
                             StepType.TOOL_CALL, input_data={"tool": tc.name, "args": tc.arguments}
                         ) as tstep:
-                            t_res = self.tool_executor.execute_call(tc, agent_id=self.agent_id)
+                            chk_id = str(context.metadata.get("approved_checkpoint_id") or "") or None
+                            t_res = self.tool_executor.execute_call(
+                                tc, agent_id=self.agent_id, approved_checkpoint_id=chk_id
+                            )
                             tstep.output = {"success": t_res.success, "preview": t_res.content[:200]}
                     except ApprovalRequiredError as exc:
                         pending_approval = exc.action

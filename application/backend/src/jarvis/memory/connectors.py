@@ -332,7 +332,30 @@ class BaseConnector(ABC):
 class LocalFolderConnector(BaseConnector):
     connector_id = "local_folder"
 
-    _ALLOWED_EXT = {".md", ".txt", ".pdf", ".json", ".csv", ".html", ".htm", ".py", ".ts"}
+    _ALLOWED_EXT = {
+        ".md",
+        ".markdown",
+        ".txt",
+        ".pdf",
+        ".docx",
+        ".json",
+        ".csv",
+        ".html",
+        ".htm",
+        ".py",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".rs",
+        ".go",
+        ".java",
+        ".sql",
+        ".toml",
+        ".yaml",
+        ".yml",
+        ".ps1",
+    }
 
     def fetch_documents(
         self, *, cursor: str | None = None, config: dict[str, Any] | None = None

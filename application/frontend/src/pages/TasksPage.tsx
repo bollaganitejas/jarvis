@@ -4,6 +4,8 @@ import { jarvisApi } from "../lib/api";
 import type { ManagedAgent, ScheduledTaskItem } from "../lib/types";
 import { useAppStore } from "../store";
 
+import { AutonomousOrchestratorPanel } from "../components/AutonomousOrchestratorPanel";
+
 export function TasksPage() {
   const [tasks, setTasks] = useState<ScheduledTaskItem[]>([]);
   const [agents, setAgents] = useState<ManagedAgent[]>([]);
@@ -58,6 +60,7 @@ export function TasksPage() {
 
   return (
     <div className="space-y-6">
+      <AutonomousOrchestratorPanel />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold text-slate-100">Task Manager & Agent Activity</h1>

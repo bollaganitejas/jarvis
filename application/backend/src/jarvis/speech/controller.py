@@ -193,6 +193,22 @@ def parse_voice_intent(transcript: str, wake_phrases: list[str] | tuple[str, ...
             summary="Summarizing your private local notes.",
         )
 
+    if any(
+        p in low
+        for p in (
+            "check yourself",
+            "run self diagnostics",
+            "self diagnostics",
+            "run diagnostics",
+            "diagnostic check",
+        )
+    ):
+        return VoiceIntent(
+            intent="self_diagnostics",
+            summary="Running complete 16-point Jarvis self-diagnostics check.",
+            route="/monitor",
+        )
+
     if any(p in low for p in ("check your system health", "check system health", "system health")):
         return VoiceIntent(
             intent="system_health",
@@ -271,6 +287,361 @@ def parse_voice_intent(transcript: str, wake_phrases: list[str] | tuple[str, ...
             plugin_id="file_manager",
         )
 
+    # Knowledge, Memory & Hyperlink voice commands (deletion / bulk move require HITL confirmation)
+    m_del_kb = re.match(
+        r"^(?:please\s+)?(?:delete|remove)\s+(?:saved\s+)?(bookmark|link|memory|note|document)\s+(.+)$",
+        text,
+        re.IGNORECASE,
+    )
+    if m_del_kb:
+        return VoiceIntent(
+            intent="knowledge_delete",
+            summary=f"Delete {m_del_kb.group(1).lower()} '{m_del_kb.group(2).strip()}' and its search index.",
+            route="/knowledge",
+            query=m_del_kb.group(2).strip(),
+            plugin_args={"kind": m_del_kb.group(1).lower(), "target": m_del_kb.group(2).strip()},
+            sensitive=True,
+            requires_confirmation=True,
+        )
+
+    m_bulk_move = re.match(
+        r"^move\s+all\s+(?:bookmarks|links)\s+(?:to|into)\s+(?:my\s+)?([a-z0-9_-]+)(?:\s+collection|\s+bookmarks)?$",
+        text,
+        re.IGNORECASE,
+    )
+    if m_bulk_move:
+        return VoiceIntent(
+            intent="knowledge_bulk_move",
+            summary=f"Bulk-move bookmarks into collection '{m_bulk_move.group(1).lower()}'.",
+            route="/knowledge",
+            plugin_args={"collection": m_bulk_move.group(1).lower()},
+            sensitive=True,
+            requires_confirmation=True,
+        )
+
+    if any(
+        p in low
+        for p in (
+            "open my last saved research reference",
+            "open last saved research reference",
+            "open my last saved link",
+            "open last saved link",
+        )
+    ):
+        return VoiceIntent(
+            intent="knowledge_open_last_link",
+            summary="Locate and open your most recently saved research reference.",
+            route="/knowledge",
+        )
+
+    if (
+        "remember this link" in low
+        or "save this website" in low
+        or "save this link" in low
+        or low.startswith(("save link ", "bookmark "))
+    ):
+        m_url = re.search(r"(https?://[^\s<>\"']+)", text, re.IGNORECASE)
+        m_coll = re.search(
+            r"(?:to|into|in)\s+(?:my\s+)?([a-z0-9_-]+)\s+(?:bookmarks?|collection)",
+            low,
+        )
+        return VoiceIntent(
+            intent="knowledge_save_link",
+            summary="Save hyperlink to personal knowledge bookmarks.",
+            route="/knowledge",
+            query=m_url.group(1) if m_url else text,
+            plugin_args={
+                "url": m_url.group(1) if m_url else "",
+                "collection": m_coll.group(1) if m_coll else "general",
+            },
+        )
+
+    m_note = re.match(
+        r"^(?:save|remember|add)\s+(?:this\s+)?note(?:\s+(?:to|for|in)\s+(?:my\s+)?([a-z0-9_-]+)\s+project)?[:\s,-]*(.*)$",
+        text,
+        re.IGNORECASE,
+    )
+    if m_note:
+        return VoiceIntent(
+            intent="knowledge_save_note",
+            summary="Save personal project note locally.",
+            route="/knowledge",
+            query=m_note.group(2).strip(),
+            plugin_args={
+                "project": (m_note.group(1) or "").strip(),
+                "content": m_note.group(2).strip(),
+            },
+        )
+
+    m_sum_art = re.match(
+        r"^summari[sz]e\s+(?:this\s+|my\s+)?saved\s+article(?:\s+(?:about|on|for)?\s*(.+))?$",
+        text,
+        re.IGNORECASE,
+    )
+    if m_sum_art:
+        return VoiceIntent(
+            intent="knowledge_summarize_article",
+            summary="Summarize locally indexed saved article.",
+            route="/knowledge",
+            query=(m_sum_art.group(1) or "").strip(),
+        )
+
+    m_find_links = re.match(
+        r"^(?:find|show|get)(?:\s+my|\s+all)?\s+(.+?)\s+(?:documentation\s+)?links?$",
+        text,
+        re.IGNORECASE,
+    ) or re.match(
+        r"^(?:show|find|list)\s+(?:all\s+)?links?\s+(?:related\s+to|for|about)\s+(.+)$",
+        text,
+        re.IGNORECASE,
+    )
+    if m_find_links:
+        topic = m_find_links.group(1).strip()
+        return VoiceIntent(
+            intent="knowledge_find_links",
+            summary=f"Search saved hyperlinks for '{topic}'.",
+            route="/knowledge",
+            query=topic,
+        )
+
+    m_search_kb = re.match(
+        r"^search\s+(?:my\s+)?knowledge\s+base(?:\s+for)?(?:\s+(.+))?$",
+        text,
+        re.IGNORECASE,
+    )
+    if m_search_kb:
+        kb_q = (m_search_kb.group(1) or "").strip()
+        if not kb_q:
+            return VoiceIntent(
+                intent="clarify",
+                summary="Ask what topic to search in the local knowledge base.",
+                route="/knowledge",
+                plugin_id="knowledge_base",
+                query="What topic or keyword should I search in your local knowledge base?",
+            )
+        return VoiceIntent(
+            intent="knowledge_search",
+            summary=f"Search local knowledge base for '{kb_q}'.",
+            route="/knowledge",
+            plugin_id="knowledge_base",
+            query=kb_q,
+        )
+
+    m_sum_pdf = re.match(
+        r"^summari[sz]e\s+(?:this\s+|the\s+|my\s+)?pdf(?:\s+(.+))?$",
+        text,
+        re.IGNORECASE,
+    )
+    if m_sum_pdf:
+        pdf_target = (m_sum_pdf.group(1) or "").strip()
+        if not pdf_target:
+            return VoiceIntent(
+                intent="clarify",
+                summary="Ask which PDF document to summarize.",
+                route="/plugins",
+                plugin_id="pdf_reader",
+                query="Please specify the PDF file path you would like me to summarize.",
+            )
+        return VoiceIntent(
+            intent="plugin_pdf_summarize",
+            summary=f"Summarize PDF document '{pdf_target}'.",
+            route="/plugins",
+            plugin_id="pdf_reader",
+            plugin_args={"action": "summarize", "path": pdf_target},
+        )
+
+    m_exp_err = re.match(
+        r"^(?:explain|diagnose|debug)\s+(?:this\s+)?(?:python\s+)?error(?:\s*[:,-]\s*|\s+)(.*)$",
+        text,
+        re.IGNORECASE,
+    )
+    if m_exp_err or low in {"explain this python error", "explain this error", "diagnose this error"}:
+        err_detail = (m_exp_err.group(1) if m_exp_err else "").strip()
+        if not err_detail:
+            return VoiceIntent(
+                intent="clarify",
+                summary="Ask for the Python error or file path to explain.",
+                route="/plugins",
+                plugin_id="coding_assistant",
+                query="Please provide or paste the Python error message or file path you want explained.",
+            )
+        return VoiceIntent(
+            intent="plugin_coding_diagnose",
+            summary="Diagnose Python error using Coding Assistant plugin.",
+            route="/plugins",
+            plugin_id="coding_assistant",
+            plugin_args={"task": "diagnose", "error": err_detail},
+        )
+
+    if "whatsapp" in low and any(w in low for w in ("notify", "notification", "alert", "task")):
+        return VoiceIntent(
+            intent="plugin_whatsapp_notify",
+            summary="Check or enable WhatsApp task-completion notifications.",
+            route="/notifications",
+            plugin_id="whatsapp_notifications",
+            query=text,
+        )
+
+    # Windows 11 Desktop Intelligence intents (Prompt 6)
+    if any(p in low for p in ("emergency stop", "desktop emergency stop", "halt all desktop")):
+        return VoiceIntent(
+            intent="desktop_emergency_stop",
+            summary="Activate Windows desktop emergency stop immediately.",
+            route="/monitor",
+        )
+
+    if any(p in low for p in ("check gpu usage", "gpu usage", "check gpu", "vram usage")):
+        return VoiceIntent(
+            intent="desktop_gpu_usage",
+            summary="Inspect local GPU VRAM and utilization.",
+            route="/monitor",
+            plugin_id="system_info",
+        )
+
+    if any(
+        p in low
+        for p in (
+            "how much ram",
+            "ram is available",
+            "available ram",
+            "check ram",
+            "computer's ram",
+            "computers ram",
+            "free memory",
+        )
+    ):
+        return VoiceIntent(
+            intent="desktop_ram_available",
+            summary="Inspect live host RAM availability.",
+            route="/monitor",
+            plugin_id="system_info",
+        )
+
+    if any(p in low for p in ("run my project tests", "run project tests", "run tests")):
+        return VoiceIntent(
+            intent="desktop_run_workflow",
+            summary="Run approved workflow 'project_tests'.",
+            route="/monitor",
+            plugin_args={"workflow_id": "project_tests"},
+            sensitive=True,
+            requires_confirmation=True,
+        )
+
+    if any(p in low for p in ("capture screenshot", "take a screenshot", "take screenshot")):
+        return VoiceIntent(
+            intent="desktop_screenshot",
+            summary="Capture local Windows screenshot.",
+            route="/monitor",
+            sensitive=True,
+            requires_confirmation=True,
+        )
+
+    if any(p in low for p in ("read clipboard", "read my clipboard", "what is on my clipboard")):
+        return VoiceIntent(
+            intent="desktop_clipboard_read",
+            summary="Read Windows clipboard contents with permission.",
+            route="/monitor",
+            sensitive=True,
+            requires_confirmation=True,
+        )
+
+    m_find_file = re.match(
+        r"^(?:find|locate|search\s+for)\s+(?:my\s+)?(?:latest|newest|recent)?\s*(.+)$",
+        text,
+        re.IGNORECASE,
+    )
+    if m_find_file and any(
+        w in low for w in ("pdf", "report", "docx", "file", "document", "markdown", "project", ".py", ".txt")
+    ):
+        phrase = m_find_file.group(1).strip()
+        ext = ""
+        for cand_ext, kw in (
+            (".pdf", "pdf"),
+            (".docx", "docx"),
+            (".md", "markdown"),
+            (".py", "python"),
+            (".txt", "txt"),
+        ):
+            if kw in low:
+                ext = cand_ext
+                break
+        cleaned_terms = " ".join(
+            t
+            for t in phrase.split()
+            if t.lower()
+            not in {
+                "pdf",
+                "docx",
+                "markdown",
+                "python",
+                "txt",
+                "file",
+                "files",
+                "document",
+                "project",
+                "projects",
+                "folder",
+                "folders",
+                "directory",
+                "directories",
+                "my",
+                "latest",
+                "newest",
+                "recent",
+            }
+        )
+        return VoiceIntent(
+            intent="desktop_find_file",
+            summary=f"Search authorized folders for '{phrase}'.",
+            route="/monitor",
+            query=cleaned_terms or phrase,
+            plugin_args={"extension": ext, "query": cleaned_terms},
+        )
+
+    m_proj_path = re.match(
+        r"^open\s+(?:my\s+)?(?:folder\s+|directory\s+)?([a-z0-9_.\-\s]+?\s+project)$",
+        text,
+        re.IGNORECASE,
+    ) or re.match(
+        r"^open\s+(?:folder|directory)\s+(.+)$",
+        text,
+        re.IGNORECASE,
+    )
+    if m_proj_path:
+        target_p = m_proj_path.group(1).strip()
+        return VoiceIntent(
+            intent="desktop_open_path",
+            summary=f"Open authorized desktop path '{target_p}'.",
+            route="/monitor",
+            query=target_p,
+            plugin_args={"path": target_p},
+        )
+
+    m_open_site = re.match(
+        r"^open\s+(?:website\s+)?(github|ollama|fastapi|python|[a-z0-9_-]+\.(?:com|org|dev|io))$",
+        low,
+    )
+    if m_open_site:
+        site = m_open_site.group(1).strip()
+        return VoiceIntent(
+            intent="desktop_open_website",
+            summary=f"Open configured website '{site}'.",
+            query=site,
+            plugin_args={"site": site},
+        )
+
+    m_open_app = re.match(
+        r"^(?:open|launch|start)\s+(vs\s+code|visual\s+studio\s+code|vscode|code|notepad|calculator|calc|explorer|file\s+explorer|terminal|windows\s+terminal|powershell)$",
+        low,
+    )
+    if m_open_app:
+        app_target = m_open_app.group(1).strip()
+        return VoiceIntent(
+            intent="desktop_open_app",
+            summary=f"Launch allowlisted application '{app_target}'.",
+            plugin_args={"app": app_target},
+        )
+
     nav_map = {
         "plugins": "/plugins",
         "marketplace": "/plugins",
@@ -279,6 +650,9 @@ def parse_voice_intent(transcript: str, wake_phrases: list[str] | tuple[str, ...
         "voice settings": "/voice",
         "tasks": "/tasks",
         "task manager": "/tasks",
+        "knowledge base": "/knowledge",
+        "knowledge": "/knowledge",
+        "bookmarks": "/knowledge",
         "memory": "/memory",
         "settings": "/settings",
     }
@@ -330,6 +704,8 @@ class VoiceController:
         security_research: Any = None,
         plugin_manager: Any = None,
         memory_store: Any = None,
+        knowledge_service: Any = None,
+        desktop_service: Any = None,
         task_scheduler: Any = None,
         agent_manager: Any = None,
         hardware: Any = None,
@@ -348,10 +724,14 @@ class VoiceController:
         self._security = security_research
         self._plugins = plugin_manager
         self._memory = memory_store
+        self._knowledge = knowledge_service
+        self._desktop = desktop_service
         self._scheduler = task_scheduler
         self._agent_manager = agent_manager
         self._hardware = hardware
         self._config = config
+        self._proactive: Any = None
+        self._diagnostics: Any = None
         self._worker = worker or BackgroundVoiceWorker()
 
         self.settings = VoiceSettings()
@@ -769,6 +1149,116 @@ class VoiceController:
                 ),
             }
 
+        if intent.intent == "knowledge_delete" and self._knowledge is not None:
+            kind = str(intent.plugin_args.get("kind") or "bookmark")
+            target = str(intent.plugin_args.get("target") or "").strip()
+            deleted_flag = False
+            if kind in {"bookmark", "link"}:
+                if target.startswith("lnk_"):
+                    deleted_flag = self._knowledge.delete_bookmark(target)
+                else:
+                    matches = self._knowledge.search(target, limit=1).get("bookmarks", [])
+                    if matches:
+                        deleted_flag = self._knowledge.delete_bookmark(matches[0]["id"])
+            elif kind in {"memory", "note"}:
+                if target.startswith("mem_"):
+                    deleted_flag = self._knowledge.delete_memory(target)
+                else:
+                    matches = self._knowledge.search(target, limit=1).get("memories", [])
+                    if matches:
+                        deleted_flag = self._knowledge.delete_memory(matches[0]["id"])
+            elif kind == "document":
+                res = self._knowledge.delete_document(target)
+                deleted_flag = bool(res.get("deleted"))
+            return {
+                "resolved": True,
+                "approved": True,
+                "approval_id": target_id,
+                "intent": intent.intent,
+                "deleted": deleted_flag,
+                "response": (
+                    f"Confirmed and deleted {kind} '{target}' along with its indexed chunks."
+                    if deleted_flag
+                    else f"Confirmed, though no matching {kind} '{target}' was found."
+                ),
+            }
+
+        if intent.intent == "knowledge_bulk_move" and self._knowledge is not None:
+            target_coll = str(intent.plugin_args.get("collection") or "general")
+            all_bms = self._knowledge.list_bookmarks(limit=500)
+            for bm in all_bms:
+                self._knowledge.update_bookmark(bm["id"], collection=target_coll)
+            return {
+                "resolved": True,
+                "approved": True,
+                "approval_id": target_id,
+                "intent": intent.intent,
+                "moved": len(all_bms),
+                "response": f"Confirmed. Moved {len(all_bms)} bookmark(s) to collection '{target_coll}'.",
+            }
+
+        if intent.intent == "desktop_run_workflow" and self._desktop is not None:
+            wid = str(intent.plugin_args.get("workflow_id") or "project_tests")
+            try:
+                res = self._desktop.run_workflow(wid, approved=True, approval_id=target_id)
+                return {
+                    "resolved": True,
+                    "approved": True,
+                    "approval_id": target_id,
+                    "intent": intent.intent,
+                    "workflow": res,
+                    "response": (
+                        f"Confirmed. Workflow '{wid}' finished with exit code {res.get('returncode')}."
+                    ),
+                }
+            except Exception as exc:  # noqa: BLE001
+                return {
+                    "resolved": True,
+                    "approved": True,
+                    "approval_id": target_id,
+                    "intent": intent.intent,
+                    "error": str(exc),
+                    "response": f"Confirmed, but workflow blocked: {exc}",
+                }
+
+        if intent.intent == "desktop_screenshot" and self._desktop is not None:
+            shot = self._desktop.capture_screenshot(approved=True, approval_id=target_id)
+            return {
+                "resolved": True,
+                "approved": True,
+                "approval_id": target_id,
+                "intent": intent.intent,
+                "screenshot": shot,
+                "response": f"Confirmed. Saved local screenshot to {shot.get('path')}.",
+            }
+
+        if intent.intent == "desktop_clipboard_read" and self._desktop is not None:
+            clip = self._desktop.manage_clipboard(action="read", approved=True, approval_id=target_id)
+            return {
+                "resolved": True,
+                "approved": True,
+                "approval_id": target_id,
+                "intent": intent.intent,
+                "clipboard": clip,
+                "response": f"Confirmed. Clipboard contains {len(clip.get('content', ''))} character(s).",
+            }
+
+        if intent.intent == "personal_skill" and self._proactive is not None:
+            skill_id = str(intent.plugin_args.get("skill_id") or "")
+            res = self._proactive.run_personal_skill(skill_id, approved_id=target_id)
+            return {
+                "resolved": True,
+                "approved": True,
+                "approval_id": target_id,
+                "intent": intent.intent,
+                "skill_run": res,
+                "response": (
+                    f"Confirmed and executed personal skill '{res.get('skill', {}).get('name', skill_id)}'."
+                    if res.get("ok")
+                    else f"Skill execution finished with warning: {res.get('error', 'blocked')}"
+                ),
+            }
+
         return {
             "resolved": True,
             "approved": True,
@@ -808,9 +1298,43 @@ class VoiceController:
             self._last_transcript = raw if self.settings.store_conversations else ""
 
         intent = parse_voice_intent(raw, self.settings.wake_phrases)
+        if intent.intent == "chat" and self._proactive is not None:
+            matched_skill = self._proactive.match_enabled_skill(raw)
+            if matched_skill is not None:
+                intent = VoiceIntent(
+                    intent="personal_skill",
+                    summary=f"Run personal skill '{matched_skill['name']}'.",
+                    route="/skills",
+                    plugin_args={"skill_id": matched_skill["id"]},
+                    sensitive=bool(matched_skill.get("requires_approval")),
+                    requires_confirmation=False,
+                )
+
         ui_action: dict[str, Any] | None = None
         data: dict[str, Any] = {}
         response_text = ""
+
+        # Enforce plugin enabled guard whenever voice targets a specific plugin
+        if intent.plugin_id and self._plugins is not None:
+            plug_meta = self._plugins.get_plugin(intent.plugin_id)
+            if plug_meta is not None and not plug_meta.get("enabled"):
+                disabled_resp = (
+                    f"Plugin '{plug_meta['name']}' is currently disabled. "
+                    "Enable it in the Plugin Manager before invoking it by voice."
+                )
+                return {
+                    "ok": False,
+                    "ignored": False,
+                    "transcript": raw,
+                    "intent": intent.intent,
+                    "blocked_reason": "plugin_disabled",
+                    "plugin_id": intent.plugin_id,
+                    "response": disabled_resp,
+                    "data": {"plugin": plug_meta},
+                    "audio": {},
+                    "state": "idle",
+                    "follow_up_active": self.is_follow_up_active(),
+                }
 
         if intent.intent == "wake_ack":
             response_text = "Yes, I am listening. How may I assist you?"
@@ -908,6 +1432,27 @@ class VoiceController:
             else:
                 response_text = f"You have {len(notes_items)} saved local note(s)."
                 data = {"notes_count": len(notes_items)}
+        elif intent.intent == "self_diagnostics":
+            ui_action = {"type": "navigate", "route": "/monitor"}
+            if self._diagnostics is not None:
+                diag = self._diagnostics.run_check()
+                data = diag
+                ram = diag["checks"]["ram"]
+                ollama_up = diag["checks"]["ollama"]["running"]
+                mode_label = (
+                    "offline-only"
+                    if diag["offline_status"].get("offline_only")
+                    else str(diag["offline_status"].get("status", "online"))
+                )
+                warn_cnt = len(diag["warnings"])
+                response_text = (
+                    f"Self-diagnostics complete: status is {diag['overall_status']} in {mode_label} mode. "
+                    f"Backend and databases online, Ollama {'running' if ollama_up else 'standby'}, "
+                    f"{ram.get('ram_available_gb', 'unknown')} gigabytes RAM free, "
+                    f"with {warn_cnt} warning(s)."
+                )
+            else:
+                response_text = "Self-diagnostics service is currently unavailable."
         elif intent.intent == "system_health":
             hw = self._hardware or detect_hardware()
             if self._config is not None:
@@ -995,6 +1540,295 @@ class VoiceController:
         elif intent.intent == "navigate":
             ui_action = {"type": "navigate", "route": intent.route or "/"}
             response_text = intent.summary
+        elif intent.intent == "clarify":
+            response_text = intent.query or "Could you clarify what you would like me to do?"
+            if intent.route:
+                ui_action = {"type": "navigate", "route": intent.route}
+        elif intent.intent == "personal_skill" and self._proactive is not None:
+            sid = str(intent.plugin_args.get("skill_id") or "")
+            ui_action = {"type": "navigate", "route": "/skills"}
+            run_res = self._proactive.run_personal_skill(sid)
+            data = run_res
+            if run_res.get("approval_required") and run_res.get("approval_id"):
+                aid = str(run_res["approval_id"])
+                self._pending_voice_actions[aid] = intent
+                response_text = (
+                    f"Confirmation required before running sensitive steps in '{intent.summary}'. "
+                    f"Say 'confirm {aid}' or approve in Jarvis."
+                )
+            elif run_res.get("ok"):
+                response_text = f"Executed personal workflow '{run_res.get('skill', {}).get('name', sid)}'."
+            else:
+                response_text = f"Skill execution encountered an issue: {run_res.get('error', 'failed')}."
+        elif intent.intent == "plugin_pdf_summarize" and self._plugins is not None:
+            ui_action = {"type": "navigate", "route": "/plugins"}
+            try:
+                res = self._plugins.execute("pdf_reader", intent.plugin_args, agent_id="voice_controller")
+                data = res
+                response_text = str(res.get("result", {}).get("summary") or "PDF summarized cleanly.")
+            except Exception as exc:  # noqa: BLE001
+                response_text = f"Could not summarize PDF: {exc}"
+        elif intent.intent == "plugin_coding_diagnose" and self._plugins is not None:
+            ui_action = {"type": "navigate", "route": "/plugins"}
+            try:
+                res = self._plugins.execute(
+                    "coding_assistant", intent.plugin_args, agent_id="voice_controller"
+                )
+                data = res
+                response_text = str(res.get("result", {}).get("analysis") or "Diagnosis complete.")
+            except Exception as exc:  # noqa: BLE001
+                response_text = f"Could not diagnose error: {exc}"
+        elif intent.intent == "plugin_whatsapp_notify":
+            ui_action = {"type": "navigate", "route": "/notifications"}
+            if self._plugins is not None:
+                pmeta = self._plugins.get_plugin("whatsapp_notifications") or {}
+                conn = pmeta.get("connection_status") or {}
+                if not pmeta.get("enabled") or not conn.get("configured"):
+                    data = {"connection_status": conn}
+                    response_text = (
+                        "WhatsApp Notifications requires Meta WhatsApp Business credentials "
+                        "and connection verification before enabling alerts."
+                    )
+                else:
+                    if self._notifications is not None:
+                        self._notifications.update_settings(whatsapp_enabled=True)
+                    response_text = "WhatsApp task-completion notifications enabled."
+            else:
+                response_text = "WhatsApp notification settings opened."
+        elif intent.intent == "knowledge_save_link":
+            ui_action = {"type": "navigate", "route": "/knowledge"}
+            url = str(intent.plugin_args.get("url") or "").strip()
+            coll = str(intent.plugin_args.get("collection") or "general").strip()
+            if not url:
+                response_text = (
+                    f"Opening Knowledge Base bookmarks ({coll}). Speak or paste the exact URL to save it."
+                )
+            elif self._knowledge is not None:
+                try:
+                    res = self._knowledge.save_bookmark(url, collection=coll, fetch=False)
+                    bm = res["bookmark"]
+                    data = res
+                    if res.get("duplicate"):
+                        response_text = (
+                            f"That link ({bm['domain']}) is already in your '{bm['collection']}' bookmarks."
+                        )
+                    else:
+                        response_text = f"Saved {bm['original_url']} to your '{bm['collection']}' bookmarks."
+                except Exception as exc:  # noqa: BLE001
+                    response_text = f"Could not save that link safely: {exc}"
+            else:
+                response_text = "Knowledge service is unavailable for saving links."
+        elif intent.intent == "knowledge_save_note":
+            ui_action = {"type": "navigate", "route": "/knowledge"}
+            project = str(intent.plugin_args.get("project") or "").strip()
+            content = str(intent.plugin_args.get("content") or "").strip()
+            if not content:
+                response_text = "What content would you like me to save in your local note?"
+            elif self._knowledge is not None:
+                try:
+                    mem = self._knowledge.create_memory(
+                        content=content,
+                        category="project_knowledge" if project else "note",
+                        project=project,
+                        source="voice",
+                    )
+                    data = {"memory": mem}
+                    proj_note = f" under project {project}" if project else ""
+                    response_text = f"Saved your local note{proj_note}."
+                except Exception as exc:  # noqa: BLE001
+                    response_text = f"Unable to save note: {exc}"
+            else:
+                response_text = "Knowledge service unavailable."
+        elif intent.intent in {"knowledge_find_links", "knowledge_search"}:
+            ui_action = {"type": "navigate", "route": "/knowledge"}
+            if intent.plugin_id == "knowledge_base" and self._plugins is not None:
+                res = self._plugins.execute(
+                    "knowledge_base",
+                    {"action": "answer", "query": intent.query},
+                    agent_id="voice_controller",
+                ).get("result", {})
+                data = res
+                bms = res.get("bookmarks", [])
+                hits = res.get("hits", [])
+                mems = res.get("memories", [])
+                if bms:
+                    top = bms[0]
+                    response_text = (
+                        f"Found {len(bms)} saved link(s) for '{intent.query}'. "
+                        f"Top match: {top['title']} ({top['original_url']})."
+                    )
+                elif hits or mems:
+                    response_text = (
+                        f"Found {len(hits)} document match(es) and {len(mems)} personal memory "
+                        f"entries matching '{intent.query}'."
+                    )
+                else:
+                    response_text = f"No saved links or indexed entries matched '{intent.query}'."
+            elif self._knowledge is not None:
+                res = self._knowledge.answer_question(intent.query)
+                data = res
+                bms = res.get("bookmarks", [])
+                hits = res.get("hits", [])
+                mems = res.get("memories", [])
+                if bms:
+                    top = bms[0]
+                    response_text = (
+                        f"Found {len(bms)} saved link(s) for '{intent.query}'. "
+                        f"Top match: {top['title']} ({top['original_url']})."
+                    )
+                elif hits or mems:
+                    response_text = (
+                        f"Found {len(hits)} document match(es) and {len(mems)} personal memory "
+                        f"entries matching '{intent.query}'."
+                    )
+                else:
+                    response_text = f"No saved links or indexed entries matched '{intent.query}'."
+            else:
+                response_text = "Knowledge search service unavailable."
+        elif intent.intent == "knowledge_open_last_link":
+            if self._knowledge is not None:
+                bms = self._knowledge.list_bookmarks(sort_by="saved_at", limit=1)
+                if bms:
+                    latest = self._knowledge.update_bookmark(bms[0]["id"], mark_visited=True)
+                    data = {"bookmark": latest, "original_url": latest["original_url"]}
+                    ui_action = {"type": "open_url", "url": latest["original_url"], "route": "/knowledge"}
+                    response_text = (
+                        f"Opening your last saved link: {latest['title']} ({latest['original_url']})."
+                    )
+                else:
+                    ui_action = {"type": "navigate", "route": "/knowledge"}
+                    response_text = "You have no saved research references yet."
+            else:
+                response_text = "Knowledge service unavailable."
+        elif intent.intent == "knowledge_summarize_article":
+            if self._knowledge is not None:
+                candidates = (
+                    self._knowledge.search(intent.query, limit=3).get("bookmarks", [])
+                    if intent.query
+                    else self._knowledge.list_bookmarks(limit=5)
+                )
+                target_bm = next(
+                    (b for b in candidates if b.get("extracted_text") or b.get("description")),
+                    candidates[0] if candidates else None,
+                )
+                if target_bm is None:
+                    response_text = "No saved articles were found in your local knowledge library."
+                else:
+                    excerpt = (
+                        target_bm.get("extracted_text") or target_bm.get("description") or target_bm["title"]
+                    )
+                    data = {"bookmark": target_bm}
+                    if self._pipeline is not None and len(excerpt) > 80:
+                        try:
+                            gen = self._pipeline.generate(
+                                [
+                                    Message(
+                                        role=Role.SYSTEM,
+                                        content=(
+                                            "Summarize this locally stored web article concisely as Jarvis."
+                                        ),
+                                    ),
+                                    Message(
+                                        role=Role.USER,
+                                        content=f"Title: {target_bm['title']}\n\n{excerpt[:3000]}",
+                                    ),
+                                ],
+                                task_type="voice",
+                            )
+                            response_text = str(gen.get("content") or "") or excerpt[:240]
+                        except Exception:  # noqa: BLE001
+                            response_text = f"Summary of {target_bm['title']}: {excerpt[:240]}"
+                    else:
+                        response_text = f"Saved article {target_bm['title']}: {excerpt[:240]}"
+            else:
+                response_text = "Knowledge service unavailable."
+        elif intent.intent == "desktop_emergency_stop":
+            ui_action = {"type": "navigate", "route": "/monitor"}
+            if self._desktop is not None:
+                data = self._desktop.trigger_emergency_stop("Voice command emergency stop")
+                response_text = "Emergency stop activated. All desktop integrations are now locked."
+            else:
+                response_text = "Desktop emergency stop signal noted."
+        elif intent.intent == "desktop_gpu_usage":
+            ui_action = {"type": "navigate", "route": "/monitor"}
+            if self._desktop is not None:
+                metrics = self._desktop.system_metrics()
+                data = metrics
+                gpu = metrics.get("gpu")
+                if gpu:
+                    response_text = (
+                        f"{gpu['name']} detected: {gpu.get('utilization_pct') or 0}% utilization, "
+                        f"{gpu.get('vram_used_gb') or 0} of {gpu['vram_total_gb']} gigabytes VRAM used."
+                    )
+                else:
+                    response_text = "No dedicated GPU was reported on this host."
+            else:
+                response_text = "Desktop hardware metrics unavailable."
+        elif intent.intent == "desktop_ram_available":
+            ui_action = {"type": "navigate", "route": "/monitor"}
+            if self._desktop is not None:
+                metrics = self._desktop.system_metrics()
+                data = metrics
+                avail = metrics.get("ram_available_gb")
+                tot = metrics.get("ram_total_gb")
+                response_text = (
+                    f"{avail} gigabytes of RAM available out of {tot} gigabytes total "
+                    f"({metrics.get('memory_load_pct') or 0}% in use)."
+                    if avail is not None
+                    else f"Total physical RAM is {tot} gigabytes."
+                )
+            else:
+                response_text = "RAM metrics unavailable."
+        elif intent.intent == "desktop_open_app":
+            if self._desktop is not None:
+                try:
+                    data = self._desktop.open_app(str(intent.plugin_args.get("app") or ""))
+                    response_text = f"Opening {data['app']} cleanly."
+                except Exception as exc:  # noqa: BLE001
+                    response_text = f"Unable to open application: {exc}"
+            else:
+                response_text = "Desktop service unavailable."
+        elif intent.intent == "desktop_open_path":
+            if self._desktop is not None:
+                try:
+                    data = self._desktop.open_path(str(intent.plugin_args.get("path") or ""))
+                    response_text = f"Opened {data['path']}."
+                except Exception as exc:  # noqa: BLE001
+                    response_text = f"Could not open path safely: {exc}"
+            else:
+                response_text = "Desktop service unavailable."
+        elif intent.intent == "desktop_open_website":
+            if self._desktop is not None:
+                try:
+                    data = self._desktop.open_website(str(intent.plugin_args.get("site") or ""))
+                    ui_action = {"type": "open_url", "url": data["url"]}
+                    response_text = f"Opening configured website {data['url']}."
+                except Exception as exc:  # noqa: BLE001
+                    response_text = f"Could not open website: {exc}"
+            else:
+                response_text = "Desktop service unavailable."
+        elif intent.intent == "desktop_find_file":
+            ui_action = {"type": "navigate", "route": "/monitor"}
+            if self._desktop is not None:
+                try:
+                    matches = self._desktop.search_directories(
+                        str(intent.plugin_args.get("query") or ""),
+                        extension=str(intent.plugin_args.get("extension") or ""),
+                        limit=5,
+                        sort_by="mtime",
+                    )
+                    data = {"matches": matches}
+                    if matches:
+                        top = matches[0]
+                        response_text = (
+                            f"Found {len(matches)} matching file(s). Latest: {top['name']} ({top['path']})."
+                        )
+                    else:
+                        response_text = "No matching files were found inside authorized directories."
+                except Exception as exc:  # noqa: BLE001
+                    response_text = f"Directory search blocked: {exc}"
+            else:
+                response_text = "Desktop service unavailable."
         elif intent.requires_confirmation:
             data = self._queue_confirmation(intent)
             response_text = str(data["response"])

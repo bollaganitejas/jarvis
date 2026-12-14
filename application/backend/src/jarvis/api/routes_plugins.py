@@ -29,6 +29,23 @@ def create_plugins_router(container: RuntimeContainer) -> APIRouter:
         items = container.plugin_manager.list_plugins(offline_only=offline_only, category=category)
         return {"plugins": items, "count": len(items)}
 
+    @router.get("/v1/plugins/activity/recent")
+    def list_recent_plugin_activity(limit: int = 30) -> dict[str, Any]:
+        if container.plugin_manager is None:
+            return {"activity": []}
+        return {"activity": container.plugin_manager.get_activity(limit=limit)}
+
+    @router.get("/v1/plugins/{plugin_id}/activity")
+    def get_plugin_activity(plugin_id: str, limit: int = 25) -> dict[str, Any]:
+        if container.plugin_manager is None:
+            raise HTTPException(status_code=503, detail="Plugin manager unavailable.")
+        if container.plugin_manager.get_plugin(plugin_id) is None:
+            raise HTTPException(status_code=404, detail=f"Plugin '{plugin_id}' not found.")
+        return {
+            "plugin_id": plugin_id,
+            "activity": container.plugin_manager.get_activity(plugin_id=plugin_id, limit=limit),
+        }
+
     @router.get("/v1/plugins/{plugin_id}")
     def get_plugin(plugin_id: str) -> dict[str, Any]:
         if container.plugin_manager is None:

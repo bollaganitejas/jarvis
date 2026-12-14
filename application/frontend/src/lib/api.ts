@@ -2,15 +2,33 @@ import { consumeSSE } from "./sse";
 import type {
   ApprovalAction,
   AudioDevicesResponse,
+  AutonomousTask,
+  BookmarkItem,
   BoundaryReport,
   ConnectorItem,
+  DesktopFileMatch,
+  DesktopMetrics,
+  DesktopProcessItem,
+  DesktopStatus,
+  DesktopWindowItem,
+  DiagnosticsReport,
   DigestItem,
+  IndexedDirectoryItem,
+  IndexedDocumentItem,
+  KnowledgeOverview,
+  KnowledgeSearchResponse,
   ManagedAgent,
   ModelItem,
   ModelsHealthReport,
   NotificationItem,
   NotificationSettings,
+  OrchestratorControls,
+  PersonalMemoryItem,
+  PersonalSkill,
+  PersonalSkillStep,
+  PluginActivityItem,
   PluginItem,
+  ProactiveReminder,
   ProviderInfo,
   ResearchEvent,
   RuntimeStatus,
@@ -80,6 +98,16 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
     throw new Error(errText || `Request failed (${resp.status})`);
   }
   return (await resp.json()) as T;
+}
+
+async function requestText(path: string, init: RequestInit = {}): Promise<string> {
+  const headers = buildHeaders(init.headers);
+  const resp = await fetch(apiUrl(path), { ...init, headers });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => resp.statusText);
+    throw new Error(errText || `Request failed (${resp.status})`);
+  }
+  return await resp.text();
 }
 
 export const jarvisApi = {
@@ -186,6 +214,15 @@ export const jarvisApi = {
       method: "POST",
       body: JSON.stringify({ arguments: argumentsObj, approved_id: approvedId }),
     }),
+  pluginActivity: (id: string, limit = 15) =>
+    requestJson<{ plugin_id: string; activity: PluginActivityItem[] }>(
+      `/v1/plugins/${encodeURIComponent(id)}/activity?limit=${limit}`
+    ),
+  setToolCredential: (toolName: string, key: string, value: string) =>
+    requestJson<{ tool: string; key: string; configured: boolean }>(
+      `/v1/tools/${encodeURIComponent(toolName)}/credentials`,
+      { method: "POST", body: JSON.stringify({ key, value }) }
+    ),
 
   // Offline voice control
   voiceStatus: () => requestJson<VoiceStatus>("/v1/voice/status"),
@@ -270,8 +307,47 @@ export const jarvisApi = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  sendTestNotification: (body: { event_type?: string; title: string; message: string; confidential?: boolean }) =>
+  sendTestNotification: (body: { event_type?: string; title: string; message: string; priority?: string; confidential?: boolean }) =>
     requestJson<NotificationItem>("/v1/notifications/test", { method: "POST", body: JSON.stringify(body) }),
+
+  // Prompt 9 Proactive Assistant
+  proactiveReminders: (status?: string) =>
+    requestJson<{ reminders: ProactiveReminder[] }>(
+      status ? `/v1/proactive/reminders?status=${encodeURIComponent(status)}` : "/v1/proactive/reminders"
+    ),
+  createProactiveReminder: (body: {
+    title: string;
+    message?: string;
+    kind?: string;
+    project?: string;
+    due_at?: string;
+    priority?: string;
+    repeat_interval_s?: number;
+  }) =>
+    requestJson<ProactiveReminder>("/v1/proactive/reminders", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  dismissProactiveReminder: (id: string) =>
+    requestJson<ProactiveReminder>(`/v1/proactive/reminders/${encodeURIComponent(id)}/dismiss`, {
+      method: "POST",
+    }),
+  deleteProactiveReminder: (id: string) =>
+    requestJson<{ deleted: boolean }>(`/v1/proactive/reminders/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  checkProactiveReminders: () =>
+    requestJson<{ triggered_count: number; triggered: unknown[] }>("/v1/proactive/check-reminders", {
+      method: "POST",
+    }),
+  runProactiveHealthCheck: () =>
+    requestJson<{ healthy: boolean; alerts: string[] }>("/v1/proactive/health-check", {
+      method: "POST",
+    }),
+  runProactiveDailySummary: () =>
+    requestJson<{ summary: string }>("/v1/proactive/daily-summary", {
+      method: "POST",
+    }),
 
   async streamChat(
     body: {
@@ -413,6 +489,45 @@ export const jarvisApi = {
     requestJson<{ imported: string; description: string }>("/v1/skills/import", {
       method: "POST",
       body: JSON.stringify(body),
+    }),
+  personalSkills: () => requestJson<{ skills: PersonalSkill[] }>("/v1/skills/personal"),
+  createPersonalSkill: (body: {
+    name?: string;
+    description?: string;
+    trigger_phrase?: string;
+    steps?: PersonalSkillStep[];
+    instruction?: string;
+    enabled?: boolean;
+  }) =>
+    requestJson<PersonalSkill>("/v1/skills/personal", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updatePersonalSkill: (
+    id: string,
+    body: Partial<Pick<PersonalSkill, "name" | "description" | "trigger_phrase" | "steps" | "enabled">>
+  ) =>
+    requestJson<PersonalSkill>(`/v1/skills/personal/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  enablePersonalSkill: (id: string) =>
+    requestJson<PersonalSkill>(`/v1/skills/personal/${encodeURIComponent(id)}/enable`, { method: "POST" }),
+  disablePersonalSkill: (id: string) =>
+    requestJson<PersonalSkill>(`/v1/skills/personal/${encodeURIComponent(id)}/disable`, { method: "POST" }),
+  deletePersonalSkill: (id: string) =>
+    requestJson<{ deleted: boolean }>(`/v1/skills/personal/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  runPersonalSkill: (id: string, approvedId = "") =>
+    requestJson<{
+      ok: boolean;
+      approval_required?: boolean;
+      approval_id?: string;
+      detail?: string;
+      results?: unknown[];
+      error?: string;
+    }>(`/v1/skills/personal/${encodeURIComponent(id)}/run`, {
+      method: "POST",
+      body: JSON.stringify({ approved_id: approvedId }),
     }),
   agentMessages: (id: string) =>
     requestJson<{ messages: Array<Record<string, unknown>> }>(`/v1/managed-agents/${id}/messages`),
@@ -616,4 +731,291 @@ export const jarvisApi = {
       finding_count?: number;
       ai_notes?: string;
     }>("/v1/security/research/analyze", { method: "POST", body: JSON.stringify(body) }),
+
+  // Unified Personal Memory, Knowledge Library & Hyperlink Engine
+  knowledgeOverview: () => requestJson<KnowledgeOverview>("/v1/knowledge/overview"),
+  knowledgeSearch: (params: {
+    q?: string;
+    mode?: string;
+    domain?: string;
+    collection?: string;
+    tag?: string;
+    project?: string;
+    doc_type?: string;
+    limit?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params.q) sp.set("q", params.q);
+    if (params.mode) sp.set("mode", params.mode);
+    if (params.domain) sp.set("domain", params.domain);
+    if (params.collection) sp.set("collection", params.collection);
+    if (params.tag) sp.set("tag", params.tag);
+    if (params.project) sp.set("project", params.project);
+    if (params.doc_type) sp.set("doc_type", params.doc_type);
+    if (params.limit) sp.set("limit", String(params.limit));
+    return requestJson<KnowledgeSearchResponse>(`/v1/knowledge/search?${sp.toString()}`);
+  },
+  knowledgeAsk: (question: string) =>
+    requestJson<KnowledgeSearchResponse>("/v1/knowledge/ask", {
+      method: "POST",
+      body: JSON.stringify({ question }),
+    }),
+  knowledgeMemories: (params?: { category?: string; project?: string; include_pending?: boolean }) => {
+    const sp = new URLSearchParams();
+    if (params?.category) sp.set("category", params.category);
+    if (params?.project) sp.set("project", params.project);
+    if (params?.include_pending !== undefined) sp.set("include_pending", String(params.include_pending));
+    return requestJson<{ memories: PersonalMemoryItem[] }>(`/v1/knowledge/memories?${sp.toString()}`);
+  },
+  createKnowledgeMemory: (body: {
+    content: string;
+    category?: string;
+    title?: string;
+    project?: string;
+    tags?: string[];
+    require_approval?: boolean;
+  }) =>
+    requestJson<PersonalMemoryItem>("/v1/knowledge/memories", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateKnowledgeMemory: (
+    id: string,
+    body: { content?: string; title?: string; category?: string; project?: string; tags?: string[] }
+  ) =>
+    requestJson<PersonalMemoryItem>(`/v1/knowledge/memories/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  approveKnowledgeMemory: (id: string) =>
+    requestJson<PersonalMemoryItem>(`/v1/knowledge/memories/${id}/approve`, { method: "POST" }),
+  deleteKnowledgeMemory: (id: string) =>
+    requestJson<{ deleted: boolean; id: string }>(`/v1/knowledge/memories/${id}`, { method: "DELETE" }),
+  knowledgeDocuments: () => requestJson<{ documents: IndexedDocumentItem[] }>("/v1/knowledge/documents"),
+  deleteKnowledgeDocument: (docId: string) =>
+    requestJson<{ doc_id: string; deleted: boolean; chunks_removed: number }>(
+      `/v1/knowledge/documents/${encodeURIComponent(docId)}`,
+      { method: "DELETE" }
+    ),
+  knowledgeDirectories: () => requestJson<{ directories: IndexedDirectoryItem[] }>("/v1/knowledge/directories"),
+  indexKnowledgeDirectory: (body: { path: string; project?: string; approved: boolean }) =>
+    requestJson<Record<string, unknown>>("/v1/knowledge/directories/index", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  knowledgeBookmarks: (params?: {
+    domain?: string;
+    collection?: string;
+    tag?: string;
+    project?: string;
+    status?: string;
+    sort_by?: string;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.domain) sp.set("domain", params.domain);
+    if (params?.collection) sp.set("collection", params.collection);
+    if (params?.tag) sp.set("tag", params.tag);
+    if (params?.project) sp.set("project", params.project);
+    if (params?.status) sp.set("status", params.status);
+    if (params?.sort_by) sp.set("sort_by", params.sort_by);
+    return requestJson<{ bookmarks: BookmarkItem[] }>(`/v1/knowledge/bookmarks?${sp.toString()}`);
+  },
+  saveBookmark: (body: {
+    url: string;
+    title?: string;
+    description?: string;
+    tags?: string[];
+    collection?: string;
+    project?: string;
+    user_notes?: string;
+    fetch?: boolean;
+  }) =>
+    requestJson<{
+      duplicate: boolean;
+      created: boolean;
+      offline_skipped?: boolean;
+      bookmark: BookmarkItem;
+    }>("/v1/knowledge/bookmarks", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateBookmark: (
+    id: string,
+    body: {
+      title?: string;
+      description?: string;
+      tags?: string[];
+      collection?: string;
+      project?: string;
+      user_notes?: string;
+      mark_visited?: boolean;
+    }
+  ) =>
+    requestJson<BookmarkItem>(`/v1/knowledge/bookmarks/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  refreshBookmark: (id: string, markOutdated = false) =>
+    requestJson<BookmarkItem>(
+      `/v1/knowledge/bookmarks/${id}/refresh?mark_outdated=${markOutdated ? "true" : "false"}`,
+      { method: "POST" }
+    ),
+  deleteBookmark: (id: string) =>
+    requestJson<{ deleted: boolean; id: string }>(`/v1/knowledge/bookmarks/${id}`, { method: "DELETE" }),
+  importBookmarks: (body: {
+    raw_content: string;
+    collection?: string;
+    project?: string;
+    authorized: boolean;
+  }) =>
+    requestJson<{ imported: number; duplicates: number; rejected_unsafe: number }>(
+      "/v1/knowledge/bookmarks/import",
+      { method: "POST", body: JSON.stringify(body) }
+    ),
+  exportBookmarks: (fmt: "json" | "html" = "json") =>
+    requestText(`/v1/knowledge/bookmarks/export?fmt=${fmt}`),
+  addKnowledgeRelation: (body: { source_node: string; target_node: string; relation_type?: string }) =>
+    requestJson<{ linked: boolean }>("/v1/knowledge/relations", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  // Windows 11 Desktop Intelligence Layer (`/v1/desktop/*`)
+  desktopStatus: () => requestJson<DesktopStatus>("/v1/desktop/status"),
+  updateDesktopPolicy: (body: {
+    authorized_dirs?: string[];
+    allow_clipboard?: boolean;
+    allow_screenshots?: boolean;
+    add_website_alias?: string;
+    add_website_url?: string;
+  }) =>
+    requestJson<DesktopStatus>("/v1/desktop/policy", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  desktopEmergencyStop: (reason = "Manual emergency stop from UI") =>
+    requestJson<{ emergency_stop: boolean; reason: string; terminated_pids: number[] }>(
+      "/v1/desktop/emergency-stop",
+      { method: "POST", body: JSON.stringify({ reason }) }
+    ),
+  resetDesktopEmergencyStop: () =>
+    requestJson<{ emergency_stop: boolean; reset: boolean }>("/v1/desktop/emergency-stop/reset", {
+      method: "POST",
+    }),
+  desktopMetrics: () => requestJson<DesktopMetrics>("/v1/desktop/metrics"),
+  openDesktopApp: (app: string, dryRun = false) =>
+    requestJson<{ app: string; launched: boolean; pid?: number }>("/v1/desktop/apps/open", {
+      method: "POST",
+      body: JSON.stringify({ app, dry_run: dryRun }),
+    }),
+  openDesktopPath: (path: string) =>
+    requestJson<{ path: string; opened: boolean }>("/v1/desktop/files/open", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  searchDesktopFiles: (q = "", extension = "") => {
+    const sp = new URLSearchParams();
+    if (q) sp.set("q", q);
+    if (extension) sp.set("extension", extension);
+    return requestJson<{ matches: DesktopFileMatch[] }>(`/v1/desktop/files/search?${sp.toString()}`);
+  },
+  desktopClipboard: (action: "read" | "write" | "clear", text = "", approved = false) =>
+    requestJson<Record<string, unknown>>("/v1/desktop/clipboard", {
+      method: "POST",
+      body: JSON.stringify({ action, text, approved }),
+    }),
+  desktopScreenshot: (filename = "", approved = false) =>
+    requestJson<Record<string, unknown>>("/v1/desktop/screenshot", {
+      method: "POST",
+      body: JSON.stringify({ filename, approved }),
+    }),
+  desktopProcesses: (filterName = "") =>
+    requestJson<{ processes: DesktopProcessItem[] }>(
+      `/v1/desktop/processes?filter_name=${encodeURIComponent(filterName)}`
+    ),
+  stopDesktopProcess: (pid: number, approved = false) =>
+    requestJson<Record<string, unknown>>("/v1/desktop/processes/stop", {
+      method: "POST",
+      body: JSON.stringify({ pid, approved }),
+    }),
+  desktopWindows: () => requestJson<{ windows: DesktopWindowItem[] }>("/v1/desktop/windows"),
+  controlDesktopWindow: (window: string | number, action: string, approved = false) =>
+    requestJson<Record<string, unknown>>("/v1/desktop/windows/control", {
+      method: "POST",
+      body: JSON.stringify({ window, action, approved }),
+    }),
+  openDesktopWebsite: (site: string) =>
+    requestJson<{ url: string; opened: boolean }>("/v1/desktop/websites/open", {
+      method: "POST",
+      body: JSON.stringify({ site }),
+    }),
+  runDesktopWorkflow: (workflowId: string, projectPath = "", approved = false) =>
+    requestJson<Record<string, unknown>>("/v1/desktop/workflows/run", {
+      method: "POST",
+      body: JSON.stringify({ workflow_id: workflowId, project_path: projectPath, approved }),
+    }),
+  desktopNotifications: () =>
+    requestJson<{ notifications: Array<Record<string, unknown>>; windows_source_status: string }>(
+      "/v1/desktop/notifications"
+    ),
+
+  // Prompt 7 Autonomous Task Orchestrator
+  orchestratorStatus: () => requestJson<OrchestratorControls>("/v1/orchestrator/status"),
+  orchestratorControls: (body: {
+    action?: "status" | "global_pause" | "global_resume" | "emergency_stop" | "reset_emergency_stop";
+    reason?: string;
+    notes?: string;
+    max_concurrent_tasks?: number;
+  }) =>
+    requestJson<OrchestratorControls>("/v1/orchestrator/controls", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  orchestratorTasks: (status?: string) => {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+    return requestJson<{ tasks: AutonomousTask[]; controls: OrchestratorControls }>(
+      `/v1/orchestrator/tasks${qs}`
+    );
+  },
+  createAutonomousTask: (body: {
+    goal: string;
+    preferred_agent?: string;
+    preferred_model?: string;
+    max_retries?: number;
+    require_approval?: boolean;
+    auto_run?: boolean;
+  }) =>
+    requestJson<AutonomousTask>("/v1/orchestrator/tasks", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  runAutonomousTask: (taskId: string) =>
+    requestJson<AutonomousTask>(`/v1/orchestrator/tasks/${encodeURIComponent(taskId)}/run`, {
+      method: "POST",
+    }),
+  planAutonomousTask: (taskId: string) =>
+    requestJson<AutonomousTask>(`/v1/orchestrator/tasks/${encodeURIComponent(taskId)}/plan`, {
+      method: "POST",
+    }),
+  approveAutonomousTask: (taskId: string, approve: boolean, notes = "") =>
+    requestJson<AutonomousTask>(`/v1/orchestrator/tasks/${encodeURIComponent(taskId)}/approve`, {
+      method: "POST",
+      body: JSON.stringify({ approve, notes, resume_execution: true }),
+    }),
+  cancelAutonomousTask: (taskId: string, reason = "Cancelled by user") =>
+    requestJson<AutonomousTask>(`/v1/orchestrator/tasks/${encodeURIComponent(taskId)}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    }),
+  diagnostics: () => requestJson<DiagnosticsReport>("/v1/diagnostics"),
+  diagnosticsUnloadModels: (model = "") =>
+    requestJson<{ ok: boolean; attempted: string[]; unloaded: string[] }>("/v1/diagnostics/unload-models", {
+      method: "POST",
+      body: JSON.stringify({ model }),
+    }),
+  diagnosticsRecover: (action: string, target = "", approvedId = "") =>
+    requestJson<Record<string, unknown>>("/v1/diagnostics/recover", {
+      method: "POST",
+      body: JSON.stringify({ action, target, approved_id: approvedId }),
+    }),
 };

@@ -97,6 +97,20 @@ export interface PluginItem {
   enabled: boolean;
   available_now: boolean;
   blocked_by_offline_mode: boolean;
+  activity_summary?: {
+    total_runs: number;
+    error_count: number;
+    last_status: string;
+    last_error: string;
+    last_run_at: string;
+  };
+  recent_activity?: PluginActivityItem[];
+  connection_status?: {
+    status: string;
+    configured: boolean;
+    verified: boolean;
+    official_api?: string;
+  };
 }
 
 export interface VoiceStatus {
@@ -189,6 +203,14 @@ export interface NotificationSettings {
   smtp_user: string;
   smtp_use_tls: boolean;
   tts_announce: boolean;
+  whatsapp_enabled?: boolean;
+  whatsapp_to?: string;
+  quiet_hours_enabled?: boolean;
+  quiet_hours_start?: string;
+  quiet_hours_end?: string;
+  quiet_hours_allow_critical?: boolean;
+  min_priority_external?: string;
+  dedup_window_seconds?: number;
 }
 
 export interface SystemInfo {
@@ -497,4 +519,313 @@ export interface SecurityReportItem {
   format: string;
   content: string;
   created_at: string;
+}
+
+export interface PersonalMemoryItem {
+  id: string;
+  category: string;
+  title: string;
+  content: string;
+  project: string;
+  tags: string[];
+  source: string;
+  approved: boolean;
+  approval_id: string;
+  chunk_doc_id: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface BookmarkItem {
+  id: string;
+  original_url: string;
+  normalized_url: string;
+  canonical_url: string;
+  domain: string;
+  title: string;
+  description: string;
+  tags: string[];
+  collection: string;
+  project: string;
+  user_notes: string;
+  headings: string[];
+  published_at: string;
+  extracted_text: string;
+  status: string;
+  last_error: string;
+  content_hash: string;
+  chunk_doc_id: string;
+  saved_at: string;
+  last_metadata_update: string;
+  last_visited_at: string;
+}
+
+export interface IndexedDocumentItem {
+  doc_id: string;
+  title: string;
+  doc_type: string;
+  source: string;
+  url: string;
+  metadata: Record<string, unknown>;
+  chunk_count: number;
+  updated_at: number;
+  created_at: number;
+}
+
+export interface IndexedDirectoryItem {
+  id: string;
+  path: string;
+  project: string;
+  approved: boolean;
+  file_count: number;
+  last_indexed_at: string;
+  last_status: string;
+}
+
+export interface KnowledgeOverview {
+  online: boolean;
+  offline_only: boolean;
+  counts: {
+    memories: number;
+    approved_memories: number;
+    pending_memories: number;
+    bookmarks: number;
+    bookmarks_indexed: number;
+    documents: number;
+    directories: number;
+  };
+  collections: string[];
+  tags: string[];
+  projects: string[];
+  recent_bookmarks: BookmarkItem[];
+  recent_memories: PersonalMemoryItem[];
+}
+
+export interface KnowledgeSearchResponse {
+  query: string;
+  mode: string;
+  hits: Array<Record<string, unknown>>;
+  bookmarks: BookmarkItem[];
+  memories: PersonalMemoryItem[];
+  answer_type?: string;
+  keywords?: string[];
+  graph_matches?: Array<Record<string, unknown>>;
+}
+
+export interface DesktopStatus {
+  platform: string;
+  emergency_stop: boolean;
+  emergency_reason: string;
+  emergency_triggered_at: string;
+  authorized_dirs: string[];
+  allowed_apps: Record<string, string[]>;
+  configured_websites: Record<string, string>;
+  selected_processes: string[];
+  allow_clipboard: boolean;
+  allow_screenshots: boolean;
+  workflows: Array<{
+    id: string;
+    name: string;
+    description: string;
+    cwd: string;
+    requires_approval?: boolean;
+  }>;
+}
+
+export interface DesktopMetrics {
+  platform: string;
+  cpu_brand: string;
+  cpu_cores: number;
+  cpu_load_pct: number | null;
+  ram_total_gb: number;
+  ram_available_gb: number | null;
+  memory_load_pct: number | null;
+  gpu: {
+    vendor: string;
+    name: string;
+    vram_total_gb: number;
+    vram_used_gb: number | null;
+    utilization_pct: number | null;
+  } | null;
+  disks: Array<{
+    drive: string;
+    total_gb: number;
+    used_gb: number;
+    free_gb: number;
+    used_pct: number;
+  }>;
+  offline_capable: boolean;
+}
+
+export interface DesktopProcessItem {
+  name: string;
+  pid: number;
+  session: string;
+  memory_kb: number;
+  protected: boolean;
+}
+
+export interface DesktopWindowItem {
+  hwnd: number;
+  title: string;
+  pid: number;
+}
+
+export interface DesktopFileMatch {
+  name: string;
+  path: string;
+  extension: string;
+  size_bytes: number;
+  modified_at: string;
+}
+
+export type AutonomousTaskStatus =
+  | "pending"
+  | "planning"
+  | "running"
+  | "waiting_for_approval"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface AutonomousTaskStep {
+  step_index: number;
+  id: string;
+  title: string;
+  description: string;
+  agent: string;
+  tools: string[];
+  requires_approval: boolean;
+  approved: boolean;
+  status: string;
+  attempt: number;
+  max_retries: number;
+  output: string;
+  verified: boolean;
+  verification_note: string;
+  error: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface OrchestratorControls {
+  global_paused: boolean;
+  emergency_stop: boolean;
+  emergency_reason: string;
+  max_concurrent_tasks: number;
+  active_tasks: number;
+  active_task_ids: string[];
+  sequential_mode: boolean;
+  updated_at: string;
+  cancelled_tasks?: string[];
+}
+
+export interface AutonomousTask {
+  id: string;
+  goal: string;
+  plan: {
+    summary?: string;
+    strategy?: string;
+    constraints?: {
+      max_concurrent_tasks?: number;
+      sequential?: boolean;
+      offline_safe?: boolean;
+    };
+    steps?: Array<{ id: string; title: string; requires_approval: boolean }>;
+  };
+  steps: AutonomousTaskStep[];
+  status: AutonomousTaskStatus;
+  selected_agent: string;
+  selected_model: string;
+  selected_tools: string[];
+  progress: number;
+  total_steps: number;
+  completed_steps: number;
+  current_step: number;
+  retries_used: number;
+  max_retries: number;
+  approval_id: string;
+  started_at: string | null;
+  completed_at: string | null;
+  errors: Array<{ step_id: string; step_title?: string; attempt: number; error: string; timestamp: string }>;
+  result: string;
+  completion_summary: string;
+  verification: {
+    verified?: boolean;
+    checks?: string[];
+    reason?: string;
+  };
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PluginActivityItem {
+  id: number;
+  plugin_id: string;
+  status: string;
+  summary: string;
+  error: string;
+  created_at: string;
+}
+
+export interface ProactiveReminder {
+  id: string;
+  kind: "task" | "project" | "scheduled" | string;
+  title: string;
+  message: string;
+  project: string;
+  due_at: string;
+  priority: string;
+  repeat_interval_s: number;
+  status: string;
+  last_triggered_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PersonalSkillStep {
+  type: string;
+  label: string;
+  app?: string;
+  path?: string;
+  query?: string;
+  plugin_id?: string;
+  workflow_id?: string;
+  message?: string;
+  requires_approval?: boolean;
+}
+
+export interface PersonalSkill {
+  id: string;
+  name: string;
+  description: string;
+  trigger_phrase: string;
+  steps: PersonalSkillStep[];
+  enabled: boolean;
+  requires_approval: boolean;
+  last_run_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DiagnosticsReport {
+  overall_status: string;
+  checked_at: string;
+  offline_status: {
+    status: string;
+    offline_only: boolean;
+    internet_reachable?: boolean;
+  };
+  resource_constrained: boolean;
+  warnings: string[];
+  suggested_fixes: Array<{
+    id: string;
+    title: string;
+    description: string;
+    action: string;
+    requires_approval: boolean;
+    manual_only: boolean;
+  }>;
+  recent_restarts: Array<Record<string, unknown>>;
+  checks: Record<string, Record<string, unknown>>;
 }

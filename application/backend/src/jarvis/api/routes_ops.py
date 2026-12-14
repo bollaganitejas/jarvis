@@ -18,6 +18,10 @@ from jarvis.api.schemas import (
     NotificationCreateRequest,
     NotificationSettingsRequest,
     PersonalOptimizeRequest,
+    PersonalSkillCreateRequest,
+    PersonalSkillRunRequest,
+    PersonalSkillUpdateRequest,
+    ProactiveReminderCreateRequest,
     SchedulerCreateRequest,
     SessionCheckpointRequest,
     SessionCreateRequest,
@@ -223,6 +227,97 @@ def create_ops_router(container: RuntimeContainer) -> APIRouter:
             container.skill_manager.save_skill(sk)
             return {"imported": sk.name, "description": sk.description}
         raise HTTPException(status_code=400, detail="Provide either `url` or `manifest`.")
+
+    @router.get("/v1/skills/personal")
+    def list_personal_skills() -> dict[str, Any]:
+        if container.proactive_service is None:
+            return {"skills": []}
+        return {"skills": container.proactive_service.list_personal_skills()}
+
+    @router.post("/v1/skills/personal", status_code=201)
+    def create_personal_skill(req: PersonalSkillCreateRequest) -> dict[str, Any]:
+        if container.proactive_service is None:
+            raise HTTPException(status_code=503, detail="Personal skills service unavailable.")
+        try:
+            return container.proactive_service.create_personal_skill(
+                name=req.name,
+                description=req.description,
+                trigger_phrase=req.trigger_phrase,
+                steps=req.steps,
+                instruction=req.instruction,
+                enabled=req.enabled,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.get("/v1/skills/personal/{skill_id}")
+    def get_personal_skill(skill_id: str) -> dict[str, Any]:
+        if container.proactive_service is None:
+            raise HTTPException(status_code=503, detail="Personal skills service unavailable.")
+        sk = container.proactive_service.get_personal_skill(skill_id)
+        if sk is None:
+            raise HTTPException(status_code=404, detail="Personal skill not found.")
+        return sk
+
+    @router.put("/v1/skills/personal/{skill_id}")
+    def update_personal_skill(skill_id: str, req: PersonalSkillUpdateRequest) -> dict[str, Any]:
+        if container.proactive_service is None:
+            raise HTTPException(status_code=503, detail="Personal skills service unavailable.")
+        sk = container.proactive_service.update_personal_skill(
+            skill_id,
+            name=req.name,
+            description=req.description,
+            trigger_phrase=req.trigger_phrase,
+            steps=req.steps,
+            enabled=req.enabled,
+        )
+        if sk is None:
+            raise HTTPException(status_code=404, detail="Personal skill not found.")
+        return sk
+
+    @router.post("/v1/skills/personal/{skill_id}/enable")
+    def enable_personal_skill(skill_id: str) -> dict[str, Any]:
+        if container.proactive_service is None:
+            raise HTTPException(status_code=503, detail="Personal skills service unavailable.")
+        sk = container.proactive_service.update_personal_skill(skill_id, enabled=True)
+        if sk is None:
+            raise HTTPException(status_code=404, detail="Personal skill not found.")
+        return sk
+
+    @router.post("/v1/skills/personal/{skill_id}/disable")
+    def disable_personal_skill(skill_id: str) -> dict[str, Any]:
+        if container.proactive_service is None:
+            raise HTTPException(status_code=503, detail="Personal skills service unavailable.")
+        sk = container.proactive_service.update_personal_skill(skill_id, enabled=False)
+        if sk is None:
+            raise HTTPException(status_code=404, detail="Personal skill not found.")
+        return sk
+
+    @router.delete("/v1/skills/personal/{skill_id}")
+    def delete_personal_skill(skill_id: str) -> dict[str, Any]:
+        if container.proactive_service is None:
+            raise HTTPException(status_code=503, detail="Personal skills service unavailable.")
+        if not container.proactive_service.delete_personal_skill(skill_id):
+            raise HTTPException(status_code=404, detail="Personal skill not found.")
+        return {"deleted": True, "id": skill_id}
+
+    @router.post("/v1/skills/personal/{skill_id}/run")
+    def run_personal_skill(skill_id: str, req: PersonalSkillRunRequest | None = None) -> Any:
+        if container.proactive_service is None:
+            raise HTTPException(status_code=503, detail="Personal skills service unavailable.")
+        try:
+            res = container.proactive_service.run_personal_skill(
+                skill_id, approved_id=(req.approved_id if req else "")
+            )
+            if res.get("approval_required"):
+                from fastapi.responses import JSONResponse
+
+                return JSONResponse(status_code=202, content=res)
+            return res
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @router.get("/v1/approvals/pending")
     def list_pending_approvals() -> dict[str, Any]:
@@ -603,8 +698,71 @@ def create_ops_router(container: RuntimeContainer) -> APIRouter:
             req.title,
             req.message,
             severity=req.severity,
+            priority=req.priority,
+            dedup_key=req.dedup_key,
+            quiet_hhmm_override=req.quiet_hhmm_override,
             confidential=req.confidential,
             announce=req.announce,
         )
+
+    # Proactive Reminders, Health Checks & Daily Summaries -------------------
+    @router.get("/v1/proactive/reminders")
+    def list_proactive_reminders(status: str | None = None, kind: str | None = None) -> dict[str, Any]:
+        if container.proactive_service is None:
+            return {"reminders": []}
+        return {"reminders": container.proactive_service.list_reminders(status=status, kind=kind)}
+
+    @router.post("/v1/proactive/reminders", status_code=201)
+    def create_proactive_reminder(req: ProactiveReminderCreateRequest) -> dict[str, Any]:
+        if container.proactive_service is None:
+            raise HTTPException(status_code=503, detail="Proactive service unavailable.")
+        try:
+            return container.proactive_service.create_reminder(
+                title=req.title,
+                message=req.message,
+                kind=req.kind,
+                project=req.project,
+                due_at=req.due_at,
+                priority=req.priority,
+                repeat_interval_s=req.repeat_interval_s,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/v1/proactive/reminders/{reminder_id}/dismiss")
+    def dismiss_proactive_reminder(reminder_id: str) -> dict[str, Any]:
+        if container.proactive_service is None:
+            raise HTTPException(status_code=503, detail="Proactive service unavailable.")
+        rem = container.proactive_service.dismiss_reminder(reminder_id)
+        if rem is None:
+            raise HTTPException(status_code=404, detail="Reminder not found.")
+        return rem
+
+    @router.delete("/v1/proactive/reminders/{reminder_id}")
+    def delete_proactive_reminder(reminder_id: str) -> dict[str, Any]:
+        if container.proactive_service is None:
+            raise HTTPException(status_code=503, detail="Proactive service unavailable.")
+        if not container.proactive_service.delete_reminder(reminder_id):
+            raise HTTPException(status_code=404, detail="Reminder not found.")
+        return {"deleted": True, "id": reminder_id}
+
+    @router.post("/v1/proactive/check-reminders")
+    def trigger_proactive_reminders_check() -> dict[str, Any]:
+        if container.proactive_service is None:
+            raise HTTPException(status_code=503, detail="Proactive service unavailable.")
+        triggered = container.proactive_service.check_due_reminders()
+        return {"triggered_count": len(triggered), "triggered": triggered}
+
+    @router.post("/v1/proactive/health-check")
+    def trigger_proactive_health_check() -> dict[str, Any]:
+        if container.proactive_service is None:
+            raise HTTPException(status_code=503, detail="Proactive service unavailable.")
+        return container.proactive_service.check_system_health()
+
+    @router.post("/v1/proactive/daily-summary")
+    def trigger_proactive_daily_summary(announce: bool | None = None) -> dict[str, Any]:
+        if container.proactive_service is None:
+            raise HTTPException(status_code=503, detail="Proactive service unavailable.")
+        return container.proactive_service.generate_daily_summary(announce=announce)
 
     return router

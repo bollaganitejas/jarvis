@@ -55,6 +55,8 @@ class RuntimeContainer:
         self.ingestion_pipeline: Any = None
         self.sync_engine: Any = None
         self.hybrid_search: Any = None
+        self.knowledge_service: Any = None
+        self.desktop_service: Any = None
         self.session_store: Any = None
         self.tool_executor: Any = None
         self.skill_manager: Any = None
@@ -64,12 +66,15 @@ class RuntimeContainer:
         self.voice_controller: Any = None
         self.plugin_manager: Any = None
         self.notification_service: Any = None
+        self.proactive_service: Any = None
+        self.diagnostics_service: Any = None
         self.security_research: Any = None
         self.pipeline: Any = None
         self.agent_manager: Any = None
         self.agent_executor: Any = None
         self.agent_scheduler: Any = None
         self.task_scheduler: Any = None
+        self.orchestrator: Any = None
         self.channel_gateway: Any = None
         self.learning_orchestrator: Any = None
         self.optimizer_store: Any = None

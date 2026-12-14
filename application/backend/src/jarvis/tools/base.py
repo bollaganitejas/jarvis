@@ -65,6 +65,7 @@ class ToolExecutionContext:
     credentials: Any = None
     http_transport: Any = None
     hardware: Any = None
+    desktop_service: Any = None
 
 
 class BaseTool(ABC):

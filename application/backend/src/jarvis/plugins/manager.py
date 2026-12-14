@@ -49,6 +49,9 @@ class PluginContext:
         connectivity: Any = None,
         credentials: Any = None,
         security_research: Any = None,
+        knowledge_service: Any = None,
+        desktop_service: Any = None,
+        persist_config_fn: Any = None,
         agent_id: str = "plugin_user",
         approved_action: bool = False,
     ) -> None:
@@ -63,9 +66,18 @@ class PluginContext:
         self.connectivity = connectivity
         self.credentials = credentials
         self.security_research = security_research
+        self.knowledge_service = knowledge_service
+        self.desktop_service = desktop_service
+        self._persist_config_fn = persist_config_fn
         self.agent_id = agent_id
         self.approved_action = approved_action
         self._call_seq = 0
+
+    def update_plugin_config(self, plugin_id: str, config: dict[str, Any]) -> dict[str, Any]:
+        """Persist updated plugin configuration through central PluginManager validation."""
+        if self._persist_config_fn is None:
+            raise RuntimeError("Plugin configuration persistence is unavailable.")
+        return self._persist_config_fn(plugin_id, config)
 
     def run_tool(
         self, name: str, arguments: dict[str, Any], *, bypass_approval: bool = False
@@ -121,6 +133,9 @@ class PluginManager:
         self._fact_store = fact_store
         self._credentials = credentials
         self._security_research = security_research
+        self._knowledge_service: Any = None
+        self._desktop_service: Any = None
+        self._failure_hook: Any = None
         self._plugins: dict[str, PluginDefinition] = {}
 
         self._ensure_schema()
@@ -136,6 +151,18 @@ class PluginManager:
                 manifest_json TEXT NOT NULL,
                 config_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            )
+            """
+        )
+        self._db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS plugin_activity (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                plugin_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                error TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
             )
             """
         )
@@ -273,6 +300,49 @@ class PluginManager:
             )
         return self.get_plugin(plugin_id)  # type: ignore[return-value]
 
+    def _record_activity(
+        self,
+        plugin_id: str,
+        status: str,
+        *,
+        summary: str = "",
+        error: str = "",
+    ) -> None:
+        now = datetime.now(UTC).isoformat()
+        with self._lock:
+            self._db.execute(
+                """
+                INSERT INTO plugin_activity(plugin_id, status, summary, error, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (plugin_id, status, summary[:240], error[:300], now),
+            )
+
+    def get_activity(self, *, plugin_id: str | None = None, limit: int = 25) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(100, int(limit)))
+        if plugin_id:
+            rows = self._db.fetchall(
+                """
+                SELECT id, plugin_id, status, summary, error, created_at
+                FROM plugin_activity
+                WHERE plugin_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (plugin_id, safe_limit),
+            )
+        else:
+            rows = self._db.fetchall(
+                """
+                SELECT id, plugin_id, status, summary, error, created_at
+                FROM plugin_activity
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (safe_limit,),
+            )
+        return [dict(r) for r in rows]
+
     def get_plugin(self, plugin_id: str) -> dict[str, Any] | None:
         with self._lock:
             defn = self._plugins.get(plugin_id)
@@ -281,12 +351,55 @@ class PluginManager:
             enabled, cfg = self._row_state(plugin_id)
             offline_only = bool(self._connectivity.offline_only) if self._connectivity is not None else False
             blocked_offline = bool(defn.manifest.requires_internet and offline_only)
+            recent = self.get_activity(plugin_id=plugin_id, limit=5)
+            agg = self._db.fetchone(
+                """
+                SELECT
+                    COUNT(*) AS total_runs,
+                    SUM(
+                        CASE
+                            WHEN status IN ('error', 'blocked_offline_only', 'capability_denied') THEN 1
+                            ELSE 0
+                        END
+                    ) AS error_count
+                FROM plugin_activity
+                WHERE plugin_id = ?
+                """,
+                (plugin_id,),
+            )
+            last_err_row = self._db.fetchone(
+                "SELECT error, created_at FROM plugin_activity "
+                "WHERE plugin_id = ? AND error != '' ORDER BY id DESC LIMIT 1",
+                (plugin_id,),
+            )
             return {
                 **defn.manifest.to_dict(),
                 "enabled": enabled,
                 "config": {**defn.manifest.default_config, **cfg},
                 "available_now": enabled and not blocked_offline,
                 "blocked_by_offline_mode": blocked_offline,
+                **(
+                    {
+                        "connection_status": __import__(
+                            "jarvis.plugins.online_plugins", fromlist=["whatsapp_connection_status"]
+                        ).whatsapp_connection_status(
+                            enabled=enabled,
+                            credentials=self._credentials,
+                            cfg={**defn.manifest.default_config, **cfg},
+                            offline_only=offline_only,
+                        )
+                    }
+                    if plugin_id == "whatsapp_notifications"
+                    else {}
+                ),
+                "activity_summary": {
+                    "total_runs": int(agg["total_runs"]) if agg and agg["total_runs"] else 0,
+                    "error_count": int(agg["error_count"]) if agg and agg["error_count"] else 0,
+                    "last_status": recent[0]["status"] if recent else "idle",
+                    "last_error": str(last_err_row["error"]) if last_err_row else "",
+                    "last_run_at": recent[0]["created_at"] if recent else "",
+                },
+                "recent_activity": recent,
             }
 
     def list_plugins(
@@ -371,6 +484,12 @@ class PluginManager:
                     action_taken="blocked_offline_only",
                 )
             )
+            self._record_activity(
+                plugin_id,
+                "blocked_offline_only",
+                summary=f"Blocked offline-only execution for '{plugin_id}'",
+                error="Requires internet access while offline-only mode is active.",
+            )
             raise OfflineModeError(f"Plugin '{plugin_id}' requires internet access and is blocked offline.")
 
         args = dict(arguments or {})
@@ -381,7 +500,11 @@ class PluginManager:
             if defn.required_capabilities_fn is not None
             else list(defn.manifest.required_capabilities)
         )
-        self._enforce_capabilities(req_caps, agent_id=agent_id, plugin_id=plugin_id)
+        try:
+            self._enforce_capabilities(req_caps, agent_id=agent_id, plugin_id=plugin_id)
+        except PluginPermissionError as exc:
+            self._record_activity(plugin_id, "capability_denied", error=str(exc))
+            raise
 
         needs_approval = defn.manifest.requires_approval or defn.manifest.destructive
         if defn.requires_approval_fn is not None:
@@ -389,11 +512,21 @@ class PluginManager:
 
         approved_now = self._is_pre_approved(approved_id)
         if needs_approval and not approved_now:
-            action_key = str(args.get("action") or args.get("app") or "execute")
-            # App launcher & destructive deletes always require fresh HITL confirmation.
+            action_key = str(args.get("action") or args.get("operation") or args.get("app") or "execute")
+            # App launcher & destructive operations always require fresh HITL confirmation.
+            fresh_ops = {
+                "delete",
+                "launch",
+                "terminate_process",
+                "close_window",
+                "run_workflow",
+                "write_clipboard",
+                "clear_clipboard",
+                "screenshot",
+            }
             perm_key = (
                 f"plugin:{plugin_id}:{action_key}:{datetime.now(UTC).timestamp()}"
-                if (defn.manifest.destructive or action_key in {"delete", "launch"})
+                if (defn.manifest.destructive or action_key in fresh_ops)
                 else f"plugin:{plugin_id}:{action_key}"
             )
             req = self._approvals.request_approval(
@@ -428,6 +561,9 @@ class PluginManager:
             connectivity=self._connectivity,
             credentials=self._credentials,
             security_research=self._security_research,
+            knowledge_service=self._knowledge_service,
+            desktop_service=self._desktop_service,
+            persist_config_fn=self.configure,
             agent_id=agent_id,
             approved_action=approved_now,
         )
@@ -452,8 +588,14 @@ class PluginManager:
                         action_taken="approval_required",
                     )
                 )
+                self._record_activity(
+                    plugin_id,
+                    "approval_required",
+                    summary=f"Waiting approval id={exc.action.get('id')}",
+                )
                 raise PluginApprovalRequiredError(str(exc), action=exc.action) from exc
             except Exception as exc:  # noqa: BLE001
+                err_txt = f"{type(exc).__name__}: {str(exc)[:200]}"
                 self._audit.log(
                     SecurityEvent(
                         event_type=SecurityEventType.ALERT,
@@ -461,11 +603,22 @@ class PluginManager:
                         action_taken="error",
                     )
                 )
+                self._record_activity(plugin_id, "error", error=err_txt)
+                if self._failure_hook is not None:
+                    try:
+                        self._failure_hook(plugin_id, err_txt)
+                    except Exception:  # noqa: BLE001
+                        pass
                 raise
 
         if defn.manifest.output_schema.get("properties"):
             validate_json_schema(output, defn.manifest.output_schema, label="output")
 
+        self._record_activity(
+            plugin_id,
+            "success",
+            summary=f"Executed action='{args.get('action', 'default')}' by {agent_id}",
+        )
         self._audit.log(
             SecurityEvent(
                 event_type=SecurityEventType.TOOL_EXECUTION,

@@ -123,6 +123,7 @@ class HybridSearch:
         dense_results = [
             RetrievalResult(doc_id=r["id"], content=r["content"], score=sim, source=r["source"])
             for sim, r in dense_scored[: max(limit * 4, 25)]
+            if sim > 0.05
         ]
 
         fused = reciprocal_rank_fusion([bm25_results, dense_results])[:limit]

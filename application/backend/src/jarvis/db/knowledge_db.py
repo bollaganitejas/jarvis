@@ -128,6 +128,66 @@ CREATE INDEX IF NOT EXISTS idx_entities_type ON entities(entity_type);
 CREATE INDEX IF NOT EXISTS idx_relations_src ON relations(source_id);
 CREATE INDEX IF NOT EXISTS idx_relations_tgt ON relations(target_id);
 CREATE INDEX IF NOT EXISTS idx_relations_type ON relations(relation_type);
+CREATE INDEX IF NOT EXISTS idx_kc_url ON knowledge_chunks(url);
+
+-- Prompt 5 Personal Assistant Memories
+CREATE TABLE IF NOT EXISTS memories (
+    id           TEXT PRIMARY KEY,
+    category     TEXT NOT NULL DEFAULT 'note',
+    title        TEXT NOT NULL DEFAULT '',
+    content      TEXT NOT NULL,
+    project      TEXT NOT NULL DEFAULT '',
+    tags_json    TEXT NOT NULL DEFAULT '[]',
+    approved     INTEGER NOT NULL DEFAULT 1,
+    source       TEXT NOT NULL DEFAULT 'user',
+    chunk_doc_id TEXT NOT NULL DEFAULT '',
+    created_at   REAL NOT NULL,
+    updated_at   REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_mem_category ON memories(category);
+CREATE INDEX IF NOT EXISTS idx_mem_project ON memories(project);
+
+-- Prompt 5 Hyperlink & Bookmark Intelligence
+CREATE TABLE IF NOT EXISTS bookmarks (
+    id                   TEXT PRIMARY KEY,
+    original_url         TEXT NOT NULL UNIQUE,
+    normalized_url       TEXT NOT NULL,
+    canonical_url        TEXT NOT NULL DEFAULT '',
+    domain               TEXT NOT NULL DEFAULT '',
+    title                TEXT NOT NULL DEFAULT '',
+    description          TEXT NOT NULL DEFAULT '',
+    tags_json            TEXT NOT NULL DEFAULT '[]',
+    collection           TEXT NOT NULL DEFAULT 'general',
+    project              TEXT NOT NULL DEFAULT '',
+    user_notes           TEXT NOT NULL DEFAULT '',
+    headings_json        TEXT NOT NULL DEFAULT '[]',
+    published_at         TEXT NOT NULL DEFAULT '',
+    extracted_text       TEXT NOT NULL DEFAULT '',
+    status               TEXT NOT NULL DEFAULT 'saved_only',
+    last_error           TEXT NOT NULL DEFAULT '',
+    content_hash         TEXT NOT NULL DEFAULT '',
+    chunk_doc_id         TEXT NOT NULL DEFAULT '',
+    saved_at             TEXT NOT NULL,
+    last_metadata_update TEXT NOT NULL DEFAULT '',
+    last_visited_at      TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_bm_domain ON bookmarks(domain);
+CREATE INDEX IF NOT EXISTS idx_bm_collection ON bookmarks(collection);
+CREATE INDEX IF NOT EXISTS idx_bm_project ON bookmarks(project);
+CREATE INDEX IF NOT EXISTS idx_bm_norm ON bookmarks(normalized_url);
+
+-- Explicit user-approved local folder indexing registry
+CREATE TABLE IF NOT EXISTS indexed_directories (
+    id              TEXT PRIMARY KEY,
+    path            TEXT NOT NULL UNIQUE,
+    project         TEXT NOT NULL DEFAULT '',
+    approved        INTEGER NOT NULL DEFAULT 0,
+    file_count      INTEGER NOT NULL DEFAULT 0,
+    last_indexed_at TEXT NOT NULL DEFAULT '',
+    last_status     TEXT NOT NULL DEFAULT 'pending'
+);
 """
 
 

@@ -179,6 +179,71 @@ CREATE TABLE IF NOT EXISTS digests (
     quality_score      REAL NOT NULL DEFAULT 0.0,
     evaluator_feedback TEXT NOT NULL DEFAULT ''
 );
+
+-- Prompt 7 Autonomous Task Orchestrator
+CREATE TABLE IF NOT EXISTS autonomous_tasks (
+    id                  TEXT PRIMARY KEY,
+    goal                TEXT NOT NULL,
+    plan_json           TEXT NOT NULL DEFAULT '{}',
+    steps_json          TEXT NOT NULL DEFAULT '[]',
+    status              TEXT NOT NULL DEFAULT 'pending',
+    selected_agent      TEXT NOT NULL DEFAULT 'native_react',
+    selected_model      TEXT NOT NULL DEFAULT '',
+    selected_tools_json TEXT NOT NULL DEFAULT '[]',
+    progress_pct        INTEGER NOT NULL DEFAULT 0,
+    current_step        INTEGER NOT NULL DEFAULT 0,
+    retries_used        INTEGER NOT NULL DEFAULT 0,
+    max_retries         INTEGER NOT NULL DEFAULT 1,
+    approval_id         TEXT NOT NULL DEFAULT '',
+    started_at          TEXT,
+    completed_at        TEXT,
+    errors_json         TEXT NOT NULL DEFAULT '[]',
+    result              TEXT NOT NULL DEFAULT '',
+    completion_summary  TEXT NOT NULL DEFAULT '',
+    verification_json   TEXT NOT NULL DEFAULT '{}',
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_autonomous_tasks_status ON autonomous_tasks(status, created_at);
+
+CREATE TABLE IF NOT EXISTS orchestrator_controls (
+    id                    INTEGER PRIMARY KEY CHECK (id = 1),
+    global_paused         INTEGER NOT NULL DEFAULT 0,
+    emergency_stop        INTEGER NOT NULL DEFAULT 0,
+    emergency_reason      TEXT NOT NULL DEFAULT '',
+    max_concurrent_tasks  INTEGER NOT NULL DEFAULT 1,
+    updated_at            TEXT NOT NULL
+);
+
+-- Prompt 9 Proactive Reminders & Teachable Personal Skills
+CREATE TABLE IF NOT EXISTS proactive_reminders (
+    id                TEXT PRIMARY KEY,
+    kind              TEXT NOT NULL DEFAULT 'task',
+    title             TEXT NOT NULL,
+    message           TEXT NOT NULL DEFAULT '',
+    project           TEXT NOT NULL DEFAULT '',
+    due_at            TEXT NOT NULL,
+    priority          TEXT NOT NULL DEFAULT 'normal',
+    repeat_interval_s INTEGER NOT NULL DEFAULT 0,
+    status            TEXT NOT NULL DEFAULT 'pending',
+    last_triggered_at TEXT,
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_proactive_reminders_due ON proactive_reminders(status, due_at);
+
+CREATE TABLE IF NOT EXISTS personal_skills (
+    id                TEXT PRIMARY KEY,
+    name              TEXT NOT NULL,
+    description       TEXT NOT NULL DEFAULT '',
+    trigger_phrase    TEXT NOT NULL DEFAULT '',
+    steps_json        TEXT NOT NULL DEFAULT '[]',
+    enabled           INTEGER NOT NULL DEFAULT 1,
+    requires_approval INTEGER NOT NULL DEFAULT 0,
+    last_run_at       TEXT,
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+);
 """
 
 
