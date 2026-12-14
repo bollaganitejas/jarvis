@@ -162,6 +162,7 @@ describe("Jarvis Frontend Utilities & App", () => {
     await waitFor(() => {
       expect(screen.getByText(/Runtime Connected/i)).toBeInTheDocument();
     });
+    expect(useAppStore.getState().selectedModel).toBe("qwen3.5:2b");
 
     // Toggle Dark -> Light theme cleanly
     const themeBtn = screen.getByLabelText(/Switch to light theme/i);

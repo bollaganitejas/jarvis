@@ -329,3 +329,124 @@ def test_models_list_health_and_real_disconnected_mode(
         assert chat.json()["model"] == "qwen2.5:3b"
     finally:
         rt.close()
+
+
+def test_toml_default_model_cascades_and_ollama_404_falls_back_to_installed(
+    tmp_path: Path,
+) -> None:
+    from jarvis.core.config import clear_config_cache, load_config
+
+    toml_path = tmp_path / "jarvis.toml"
+    toml_path.write_text(
+        '[intelligence]\ndefault_model = "qwen3.5:2b"\n',
+        encoding="utf-8",
+    )
+    clear_config_cache()
+    try:
+        loaded = load_config(toml_path)
+    finally:
+        clear_config_cache()
+    assert loaded.intelligence.default_model == "qwen3.5:2b"
+    assert loaded.intelligence.fallback_model == "qwen3.5:2b"
+    assert loaded.intelligence.task_routes["general"] == "qwen3.5:2b"
+    assert loaded.intelligence.task_routes["classification"] == "qwen3.5:2b"
+    assert loaded.intelligence.task_routes["voice"] == "qwen3.5:2b"
+    assert loaded.intelligence.task_routes["coding"] == "qwen2.5-coder:3b"
+
+    def sync_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "qwen3.5:2b"}]})
+        if req.url.path == "/api/chat":
+            body = json.loads(req.content.decode("utf-8"))
+            if body["model"] == "qwen2.5:3b":
+                return httpx.Response(
+                    404,
+                    json={"error": "model 'qwen2.5:3b' not found"},
+                )
+            assert body.get("think") is False
+            return httpx.Response(
+                200,
+                json={
+                    "model": body["model"],
+                    "message": {"content": "Recovered via qwen3.5:2b"},
+                },
+            )
+        return httpx.Response(404)
+
+    async def async_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/chat":
+            body = json.loads(req.content.decode("utf-8"))
+            if body["model"] == "qwen2.5:3b":
+                return httpx.Response(
+                    404,
+                    json={"error": "model 'qwen2.5:3b' not found"},
+                )
+            assert body.get("think") is False
+            payload = json.dumps(
+                {
+                    "model": body["model"],
+                    "message": {"content": "Stream ok"},
+                    "done": True,
+                }
+            )
+            return httpx.Response(200, content=f"{payload}\n".encode())
+        return httpx.Response(404)
+
+    cfg = JarvisConfig()
+    cfg.server.auth.api_key = ""
+    cfg.intelligence.default_model = "qwen3.5:2b"
+    rt = build_runtime(
+        config=cfg,
+        home=tmp_path / "jarvis_home",
+        engines={
+            "ollama": OllamaEngine(
+                transport=httpx.MockTransport(sync_handler),
+                async_transport=httpx.MockTransport(async_handler),
+            )
+        },
+        probe_fn=lambda: False,
+    )
+    try:
+        client = TestClient(create_app(rt))
+
+        # Request referencing unpulled qwen2.5:3b auto-recovers onto installed qwen3.5:2b
+        res = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "qwen2.5:3b",
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert res.status_code == 200
+        data = res.json()
+        assert data["model"] == "qwen3.5:2b"
+        assert data["fallback_used"] is True
+        assert "Recovered via qwen3.5:2b" in data["choices"][0]["message"]["content"]
+
+        # Streaming SSE also recovers cleanly from Ollama HTTP 404 before any token
+        s_res = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "qwen2.5:3b",
+                "stream": True,
+                "messages": [{"role": "user", "content": "Hello stream"}],
+            },
+        )
+        assert s_res.status_code == 200
+        assert "Stream ok" in s_res.text
+        assert "Ollama HTTP 404" not in s_res.text
+
+        # Explicit model_override=True surfaces clear actionable install hint
+        ov_res = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "qwen2.5:3b",
+                "model_override": True,
+                "messages": [{"role": "user", "content": "Strict override"}],
+            },
+        )
+        assert ov_res.status_code == 502
+        assert "ollama pull" in ov_res.text
+        assert "qwen3.5:2b" in ov_res.text
+    finally:
+        rt.close()

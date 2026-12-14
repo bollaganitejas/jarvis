@@ -281,6 +281,27 @@ def _apply_security_profile_defaults(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def _cascade_default_model_routes(data: dict[str, Any]) -> dict[str, Any]:
+    """Cascade explicit local default_model into fallback/general routes when unset."""
+    intel = data.get("intelligence")
+    if not isinstance(intel, dict):
+        return data
+    default_model = str(intel.get("default_model") or "").strip()
+    if not default_model or "/" in default_model:
+        return data
+    if not str(intel.get("fallback_model") or "").strip():
+        intel["fallback_model"] = default_model
+
+    base_routes = dict(IntelligenceConfig().task_routes)
+    user_routes = intel.get("task_routes") if isinstance(intel.get("task_routes"), dict) else {}
+    for key in ("general", "classification", "voice"):
+        if key not in user_routes:
+            base_routes[key] = default_model
+    base_routes.update({str(k): str(v) for k, v in user_routes.items()})
+    intel["task_routes"] = base_routes
+    return data
+
+
 @lru_cache(maxsize=1)
 def load_config(config_path: str | Path | None = None) -> JarvisConfig:
     """Load, migrate, and cache JarvisConfig from TOML + environment overrides."""
@@ -293,6 +314,7 @@ def load_config(config_path: str | Path | None = None) -> JarvisConfig:
                 raw = loaded
     raw = _apply_security_profile_defaults(raw)
     raw = _apply_env_overrides(raw)
+    raw = _cascade_default_model_routes(raw)
     return JarvisConfig.model_validate(raw)
 
 

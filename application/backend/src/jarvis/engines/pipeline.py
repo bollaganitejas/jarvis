@@ -428,6 +428,95 @@ class InferencePipeline:
                     return raw, "cpu", True
                 raise
 
+    @staticmethod
+    def _is_ollama_model_not_found(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return "404" in msg and "not found" in msg
+
+    def _resolve_installed_ollama_fallback(
+        self,
+        eng: InferenceEngine,
+        missing_model: str,
+        *,
+        model_override: bool,
+    ) -> tuple[str | None, list[str]]:
+        installed: list[str] = []
+        list_fn = getattr(eng, "list_models", None)
+        if callable(list_fn):
+            try:
+                installed = [str(m) for m in list_fn() if str(m).strip()]
+            except Exception:  # noqa: BLE001
+                installed = []
+        if model_override:
+            return None, installed
+        candidates = [m for m in installed if "embed" not in m.lower()] or installed
+        pref = str(self._config.intelligence.default_model or "").strip()
+        if pref and pref != missing_model:
+            for m in candidates:
+                if m == pref or m.startswith(f"{pref}:"):
+                    return m, installed
+        for m in candidates:
+            if m != missing_model:
+                return m, installed
+        return None, installed
+
+    def _run_local_sync_with_404_fallback(
+        self,
+        eng: InferenceEngine,
+        safe_messages: Sequence[Message],
+        *,
+        target_model: str,
+        temperature: float,
+        max_tokens: int,
+        tools: list[dict[str, Any]] | None,
+        call_kwargs: dict[str, Any],
+        model_override: bool,
+        fallback_used: bool,
+    ) -> tuple[dict[str, Any], str, bool, str, bool]:
+        try:
+            raw, execution_device, cpu_fallback_used = self._run_local_sync(
+                eng,
+                safe_messages,
+                model=target_model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                tools=tools,
+                call_kwargs=call_kwargs,
+            )
+            return raw, execution_device, cpu_fallback_used, target_model, fallback_used
+        except EngineConnectionError as exc:
+            if not self._is_ollama_model_not_found(exc):
+                raise
+            alt_model, installed = self._resolve_installed_ollama_fallback(
+                eng, target_model, model_override=model_override
+            )
+            if not alt_model:
+                hint = ", ".join(installed) if installed else "none installed"
+                raise EngineConnectionError(
+                    f"Ollama model {target_model!r} is not installed. "
+                    f"Run 'ollama pull {target_model}' or choose an installed model ({hint})."
+                ) from exc
+            self._emit(
+                EventType.MODEL_ROUTED,
+                {
+                    "requested_model": target_model,
+                    "selected_model": alt_model,
+                    "selected_engine": "ollama",
+                    "fallback_used": True,
+                    "reason": f"local_model_not_found:{target_model}",
+                },
+            )
+            raw, execution_device, cpu_fallback_used = self._run_local_sync(
+                eng,
+                safe_messages,
+                model=alt_model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                tools=tools,
+                call_kwargs=call_kwargs,
+            )
+            return raw, execution_device, cpu_fallback_used, alt_model, True
+
     def generate(
         self,
         messages: Sequence[Message],
@@ -472,14 +561,22 @@ class InferencePipeline:
 
         try:
             if eng.engine_id == "ollama":
-                raw, execution_device, cpu_fallback_used = self._run_local_sync(
+                (
+                    raw,
+                    execution_device,
+                    cpu_fallback_used,
+                    target_model,
+                    fallback_used,
+                ) = self._run_local_sync_with_404_fallback(
                     eng,
                     safe_messages,
-                    model=target_model,
+                    target_model=target_model,
                     temperature=temperature,
                     max_tokens=max_tokens,
                     tools=tools,
                     call_kwargs=kwargs,
+                    model_override=model_override,
+                    fallback_used=fallback_used,
                 )
             else:
                 raw = eng.generate(
@@ -511,14 +608,22 @@ class InferencePipeline:
                     },
                 )
                 target_model = fallback_model
-                raw, execution_device, cpu_fallback_used = self._run_local_sync(
+                (
+                    raw,
+                    execution_device,
+                    cpu_fallback_used,
+                    target_model,
+                    fallback_used,
+                ) = self._run_local_sync_with_404_fallback(
                     eng,
                     safe_messages,
-                    model=target_model,
+                    target_model=target_model,
                     temperature=temperature,
                     max_tokens=max_tokens,
                     tools=tools,
                     call_kwargs=kwargs,
+                    model_override=False,
+                    fallback_used=fallback_used,
                 )
             else:
                 raise
@@ -654,11 +759,49 @@ class InferencePipeline:
         stream_cpu_fallback = False
         execution_device = "cloud" if eng.engine_id == "cloud" else "gpu"
 
+        async def _iter_local_with_404_fallback(
+            local_eng: InferenceEngine, initial_model: str, *, allow_fallback: bool
+        ) -> AsyncIterator[StreamChunk]:
+            nonlocal target_model, stream_fallback_used
+            try:
+                async for c in _iter_local_guarded(local_eng, initial_model):
+                    yield c
+            except EngineConnectionError as exc:
+                if not self._is_ollama_model_not_found(exc) or first_token_at is not None:
+                    raise
+                alt_model, installed = self._resolve_installed_ollama_fallback(
+                    local_eng,
+                    initial_model,
+                    model_override=not allow_fallback,
+                )
+                if not alt_model:
+                    hint = ", ".join(installed) if installed else "none installed"
+                    raise EngineConnectionError(
+                        f"Ollama model {initial_model!r} is not installed. "
+                        f"Run 'ollama pull {initial_model}' or choose an installed model ({hint})."
+                    ) from exc
+                target_model = alt_model
+                stream_fallback_used = True
+                self._emit(
+                    EventType.MODEL_ROUTED,
+                    {
+                        "requested_model": initial_model,
+                        "selected_model": alt_model,
+                        "selected_engine": "ollama",
+                        "fallback_used": True,
+                        "reason": f"local_model_not_found:{initial_model}",
+                    },
+                )
+                async for c in _iter_local_guarded(local_eng, alt_model):
+                    yield c
+
         async def _iter_with_fallback() -> AsyncIterator[StreamChunk]:
             nonlocal eng, target_model, stream_fallback_used, execution_device
             try:
                 if eng.engine_id == "ollama":
-                    async for c in _iter_local_guarded(eng, target_model):
+                    async for c in _iter_local_with_404_fallback(
+                        eng, target_model, allow_fallback=not model_override
+                    ):
                         yield c
                 else:
                     async for c in eng.stream_full(
@@ -690,7 +833,7 @@ class InferencePipeline:
                             "reason": str(exc),
                         },
                     )
-                    async for c in _iter_local_guarded(eng, target_model):
+                    async for c in _iter_local_with_404_fallback(eng, target_model, allow_fallback=True):
                         yield c
                 else:
                     raise

@@ -35,6 +35,7 @@ interface AppState {
   systemInfo: SystemInfo | null;
   connected: boolean;
   selectedModel: string;
+  modelManuallySelected: boolean;
   selectedAgent: string;
   taskType: string;
   modelOverride: boolean;
@@ -86,6 +87,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   systemInfo: null,
   connected: false,
   selectedModel: "qwen2.5:3b",
+  modelManuallySelected: false,
   selectedAgent: "simple",
   taskType: "",
   modelOverride: false,
@@ -119,7 +121,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     get().setTheme(next);
   },
 
-  setSelectedModel: (selectedModel) => set({ selectedModel }),
+  setSelectedModel: (selectedModel) => set({ selectedModel, modelManuallySelected: true }),
   setSelectedAgent: (selectedAgent) => set({ selectedAgent }),
   setTaskType: (taskType) => set({ taskType }),
   setModelOverride: (modelOverride) => set({ modelOverride }),
@@ -164,10 +166,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshInfo: async () => {
     try {
       const info = await jarvisApi.info();
+      const st = get();
+      const resolvedModel =
+        st.modelManuallySelected && st.selectedModel
+          ? st.selectedModel
+          : info.default_model || st.selectedModel;
       set({
         systemInfo: info,
         connected: true,
-        selectedModel: get().selectedModel || info.default_model,
+        selectedModel: resolvedModel,
         ...(info.runtime_status ? { runtimeStatus: info.runtime_status } : {}),
       });
     } catch {

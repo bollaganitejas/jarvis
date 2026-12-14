@@ -99,15 +99,16 @@ class OllamaEngine(InferenceEngine):
     def _client(self) -> httpx.Client:
         return httpx.Client(base_url=self._host, timeout=self._timeout, transport=self._transport)
 
-    def generate(
+    def _build_chat_body(
         self,
         messages: Sequence[Message],
         *,
         model: str,
-        temperature: float = 0.7,
-        max_tokens: int = 1024,
-        tools: list[dict[str, Any]] | None = None,
-        **kwargs: Any,
+        stream: bool,
+        temperature: float,
+        max_tokens: int,
+        tools: list[dict[str, Any]] | None,
+        kwargs: dict[str, Any],
     ) -> dict[str, Any]:
         options: dict[str, Any] = {
             "temperature": temperature,
@@ -120,13 +121,38 @@ class OllamaEngine(InferenceEngine):
         body: dict[str, Any] = {
             "model": model,
             "messages": _messages_to_ollama(messages),
-            "stream": False,
+            "stream": stream,
             "options": options,
         }
         if kwargs.get("keep_alive") is not None:
             body["keep_alive"] = kwargs["keep_alive"]
+        if "think" in kwargs and kwargs["think"] is not None:
+            body["think"] = bool(kwargs["think"])
+        elif "qwen3" in model.lower():
+            body["think"] = False
         if tools:
             body["tools"] = tools
+        return body
+
+    def generate(
+        self,
+        messages: Sequence[Message],
+        *,
+        model: str,
+        temperature: float = 0.7,
+        max_tokens: int = 1024,
+        tools: list[dict[str, Any]] | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        body = self._build_chat_body(
+            messages,
+            model=model,
+            stream=False,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            tools=tools,
+            kwargs=kwargs,
+        )
 
         req_timeout = float(kwargs.get("timeout_seconds") or self._timeout)
         try:
@@ -173,24 +199,15 @@ class OllamaEngine(InferenceEngine):
         tools: list[dict[str, Any]] | None = None,
         **kwargs: Any,
     ) -> AsyncIterator[StreamChunk]:
-        options: dict[str, Any] = {
-            "temperature": temperature,
-            "num_predict": max_tokens,
-            "num_ctx": int(kwargs.get("num_ctx") or self._num_ctx),
-        }
-        if kwargs.get("num_gpu") is not None:
-            options["num_gpu"] = int(kwargs["num_gpu"])
-
-        body: dict[str, Any] = {
-            "model": model,
-            "messages": _messages_to_ollama(messages),
-            "stream": True,
-            "options": options,
-        }
-        if kwargs.get("keep_alive") is not None:
-            body["keep_alive"] = kwargs["keep_alive"]
-        if tools:
-            body["tools"] = tools
+        body = self._build_chat_body(
+            messages,
+            model=model,
+            stream=True,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            tools=tools,
+            kwargs=kwargs,
+        )
 
         req_timeout = float(kwargs.get("timeout_seconds") or self._timeout)
         try:
