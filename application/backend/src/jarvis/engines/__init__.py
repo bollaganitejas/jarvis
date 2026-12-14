@@ -10,6 +10,7 @@ from jarvis.engines.base import (
 from jarvis.engines.catalog import (
     BUILTIN_MODELS,
     LOCAL_PROBE_URLS,
+    check_models_health,
     discover_running_engines,
     ensure_builtin_engines,
     fetch_hf_model_info,
@@ -29,6 +30,7 @@ from jarvis.engines.provider_discovery import (
     discover_provider_models,
     provider_usage_breakdown,
 )
+from jarvis.engines.resource_guard import LocalInferenceGuard, is_gpu_oom_error
 from jarvis.engines.routing import (
     BanditRouterPolicy,
     HeuristicRouter,
@@ -54,6 +56,7 @@ __all__ = [
     "HeuristicRouter",
     "InferenceEngine",
     "InferencePipeline",
+    "LocalInferenceGuard",
     "MissingCredentialError",
     "MultiEngine",
     "NIMEngine",
@@ -78,5 +81,7 @@ __all__ = [
     "register_builtin_models",
     "resolve_cloud_provider",
     "strip_qwen_think_tags",
+    "check_models_health",
     "check_provider_connection",
+    "is_gpu_oom_error",
 ]

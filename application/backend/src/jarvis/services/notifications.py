@@ -340,19 +340,45 @@ class NotificationService:
                 except Exception:  # noqa: BLE001
                     channels_status["email"] = "failed"
 
-        should_tts = self.settings.tts_announce if announce is None else bool(announce)
+        should_tts = (
+            announce
+            if announce is not None
+            else (
+                self.settings.tts_announce
+                or bool(
+                    self._voice is not None
+                    and getattr(getattr(self._voice, "settings", None), "speak_notifications", False)
+                )
+            )
+        )
         tts_payload: dict[str, Any] = {}
         if should_tts and self._voice is not None:
-            spoken = (
-                "New confidential security alert recorded locally."
-                if is_confidential
-                else f"{clean_title}. {clean_msg[:140]}"
-            )
-            try:
-                tts_payload = self._voice.synthesize_speech(spoken, fallback_to_local=True)
-                channels_status["tts"] = f"synthesized:{tts_payload.get('backend', 'local')}"
-            except Exception:  # noqa: BLE001
-                channels_status["tts"] = "failed"
+            if not getattr(getattr(self._voice, "settings", None), "voice_enabled", True):
+                channels_status["tts"] = "voice_disabled"
+            else:
+                if is_confidential:
+                    spoken = "Attention. A confidential security alert has been recorded locally."
+                elif ev_type == "approval_required":
+                    spoken = f"Confirmation required. {clean_msg[:140]}"
+                elif ev_type in {"task_failed", "error"}:
+                    spoken = f"Warning, {clean_title}. {clean_msg[:140]}"
+                else:
+                    spoken = f"{clean_title}. {clean_msg[:140]}"
+                try:
+                    tts_payload = self._voice.synthesize_speech(spoken, fallback_to_local=True)
+                    channels_status["tts"] = f"synthesized:{tts_payload.get('backend', 'local')}"
+                    if self._bus is not None and tts_payload.get("audio_base64"):
+                        self._bus.publish(
+                            EventType.VOICE_EVENT,
+                            {
+                                "event": "notification_spoken",
+                                "event_type": ev_type,
+                                "title": clean_title if not is_confidential else "Jarvis Security Alert",
+                                "audio_base64": tts_payload["audio_base64"],
+                            },
+                        )
+                except Exception:  # noqa: BLE001
+                    channels_status["tts"] = "failed"
 
         if self.settings.in_app_enabled:
             self._db.execute(

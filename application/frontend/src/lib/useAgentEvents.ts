@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useAppStore } from "../store";
 import { getApiConfig } from "./api";
+import { playBase64Wav } from "./audio";
 import type { BusEventItem } from "./types";
 
 function encodeBase64Url(input: string): string {
@@ -46,6 +47,30 @@ export function useAgentEvents(): void {
               void refreshRuntimeStatus();
             } else if (parsed.event_type === "voice.event") {
               void refreshVoiceStatus();
+              const audioB64 = parsed.payload?.audio_base64;
+              if (
+                parsed.payload?.event === "notification_spoken" &&
+                typeof audioB64 === "string" &&
+                audioB64
+              ) {
+                const st = useAppStore.getState();
+                const voiceCfg = st.voiceStatus?.settings;
+                if (voiceCfg?.voice_enabled !== false) {
+                  playBase64Wav(
+                    audioB64,
+                    {
+                      onStart: () => st.setSpeakingNow(true),
+                      onEnd: () => st.setSpeakingNow(false),
+                    },
+                    {
+                      volume: voiceCfg?.volume ?? 1.0,
+                      outputDeviceId: voiceCfg?.output_device,
+                    }
+                  );
+                }
+              } else if (parsed.payload?.event === "barge_in_interrupted") {
+                useAppStore.getState().setSpeakingNow(false);
+              }
             } else if (parsed.event_type === "notification.created") {
               void refreshNotifications();
             }

@@ -26,7 +26,12 @@ from jarvis.core.hardware import detect_live_resources
 from jarvis.core.registry import AgentRegistry, EngineRegistry, ModelRegistry
 from jarvis.core.types import AgentContext, Message, Role
 from jarvis.engines.base import EngineConnectionError, MissingCredentialError
-from jarvis.engines.catalog import BUILTIN_MODELS, discover_running_engines, get_engine_instance
+from jarvis.engines.catalog import (
+    BUILTIN_MODELS,
+    check_models_health,
+    discover_running_engines,
+    get_engine_instance,
+)
 from jarvis.engines.cloud import CLOUD_PROVIDER_BASE_URLS
 from jarvis.engines.pipeline import BudgetExceededError
 from jarvis.engines.provider_discovery import (
@@ -77,6 +82,10 @@ def create_chat_router(container: RuntimeContainer) -> APIRouter:
             "version": "0.1.0",
             "default_model": container.config.intelligence.default_model,
             "default_engine": container.config.engine.default,
+            "default_provider": container.config.intelligence.provider,
+            "active_coding_model": container.config.intelligence.task_routes.get(
+                "coding", "qwen2.5-coder:3b"
+            ),
             "default_agent": container.config.agent.default,
             "security_profile": container.config.security.profile,
             "guardrail_mode": container.config.security.guardrail_mode,
@@ -116,6 +125,7 @@ def create_chat_router(container: RuntimeContainer) -> APIRouter:
             offline_only=req.offline_only,
             auto_fallback_local=req.auto_fallback_local,
             fallback_model=req.fallback_model,
+            cloud_consent=req.cloud_consent,
         )
 
     @router.post("/v1/runtime/router")
@@ -231,12 +241,26 @@ def create_chat_router(container: RuntimeContainer) -> APIRouter:
 
     @router.get("/v1/models")
     def list_models() -> dict[str, Any]:
-        items: list[dict[str, Any]] = []
-        seen: set[str] = set()
+        items_by_id: dict[str, dict[str, Any]] = {}
         for mid in ModelRegistry.keys():
             spec = ModelRegistry.get(mid)
-            items.append(
-                {
+            items_by_id[spec.model_id] = {
+                "id": spec.model_id,
+                "object": "model",
+                "owned_by": spec.provider,
+                "engine": spec.engine,
+                "parameter_count_b": spec.parameter_count_b,
+                "context_length": spec.context_window,
+                "supports_tools": spec.supports_tools,
+                "supports_vision": spec.supports_vision,
+                "ram_required_gb": spec.estimated_vram_gb,
+                "offline_capable": spec.engine != "cloud",
+                "installed_local": False,
+                "tags": list(spec.tags),
+            }
+        for spec in BUILTIN_MODELS:
+            if spec.model_id not in items_by_id:
+                items_by_id[spec.model_id] = {
                     "id": spec.model_id,
                     "object": "model",
                     "owned_by": spec.provider,
@@ -247,41 +271,39 @@ def create_chat_router(container: RuntimeContainer) -> APIRouter:
                     "supports_vision": spec.supports_vision,
                     "ram_required_gb": spec.estimated_vram_gb,
                     "offline_capable": spec.engine != "cloud",
+                    "installed_local": False,
                     "tags": list(spec.tags),
                 }
-            )
-            seen.add(spec.model_id)
-        for spec in BUILTIN_MODELS:
-            if spec.model_id not in seen:
-                items.append(
-                    {
-                        "id": spec.model_id,
-                        "object": "model",
-                        "owned_by": spec.provider,
-                        "engine": spec.engine,
-                        "offline_capable": spec.engine != "cloud",
-                    }
-                )
-                seen.add(spec.model_id)
         try:
-            ollama = get_engine_instance("ollama", host=container.config.engine.host, timeout_seconds=0.8)
-            for m in ollama.list_models():
-                if m.model_id not in seen:
-                    items.append(
-                        {
-                            "id": m.model_id,
-                            "object": "model",
-                            "owned_by": "ollama",
-                            "engine": "ollama",
-                            "parameter_count_b": m.parameter_count_b,
-                            "offline_capable": True,
-                            "installed_local": True,
-                        }
-                    )
-                    seen.add(m.model_id)
+            ollama = container.pipeline._engines.get("ollama") or get_engine_instance(
+                "ollama", host=container.config.engine.host, timeout_seconds=0.8
+            )
+            for raw_m in ollama.list_models():
+                m_id = str(getattr(raw_m, "model_id", raw_m))
+                if m_id in items_by_id:
+                    items_by_id[m_id]["installed_local"] = True
+                else:
+                    items_by_id[m_id] = {
+                        "id": m_id,
+                        "object": "model",
+                        "owned_by": "ollama",
+                        "engine": "ollama",
+                        "offline_capable": True,
+                        "installed_local": True,
+                    }
         except Exception:  # noqa: BLE001
             pass
-        return {"object": "list", "data": items}
+        return {"object": "list", "data": list(items_by_id.values())}
+
+    @router.get("/v1/models/health")
+    def models_health() -> dict[str, Any]:
+        return check_models_health(
+            config=container.config,
+            hardware=container.hardware,
+            connectivity=container.connectivity,
+            credentials=container.credentials,
+            ollama_engine=container.pipeline._engines.get("ollama"),
+        )
 
     @router.post("/v1/models/pull")
     def pull_model(req: ModelActionRequest) -> dict[str, Any]:

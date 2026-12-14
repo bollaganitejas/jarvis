@@ -114,7 +114,7 @@ class TaskRouterPolicy(RouterPolicy):
         *,
         task_routes: dict[str, str] | None = None,
         per_agent_models: dict[str, str] | None = None,
-        fallback_model: str = "qwen3.5:2b",
+        fallback_model: str = "qwen2.5:3b",
         offline_only: bool = False,
         online: bool = True,
         enabled_providers: dict[str, bool] | None = None,

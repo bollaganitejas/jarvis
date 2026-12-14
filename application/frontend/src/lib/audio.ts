@@ -71,12 +71,20 @@ export interface MicSession {
 
 export async function startMicCapture(
   onLevels: (bars: number[]) => void,
-  barCount = 24
+  barCount = 24,
+  deviceId?: string
 ): Promise<MicSession> {
   if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
     throw new Error("Microphone capture is unavailable in this browser environment.");
   }
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const useExactDevice =
+    Boolean(deviceId) &&
+    deviceId !== "default" &&
+    !String(deviceId).startsWith("winmm:") &&
+    !String(deviceId).startsWith("sd:");
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: useExactDevice ? { deviceId: { exact: deviceId } } : true,
+  });
   const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   if (!AudioCtx) {
     stream.getTracks().forEach((t) => t.stop());
@@ -142,7 +150,8 @@ export async function startMicCapture(
 
 export function playBase64Wav(
   b64: string,
-  callbacks?: { onStart?: () => void; onEnd?: () => void }
+  callbacks?: { onStart?: () => void; onEnd?: () => void },
+  opts?: { volume?: number; outputDeviceId?: string }
 ): () => void {
   if (!b64) {
     callbacks?.onEnd?.();
@@ -157,6 +166,20 @@ export function playBase64Wav(
     const blob = new Blob([bytes], { type: "audio/wav" });
     const url = URL.createObjectURL(blob);
     const audio = new Audio(url);
+    if (opts?.volume !== undefined) {
+      audio.volume = Math.max(0, Math.min(1, Number(opts.volume)));
+    }
+    const sinkTarget = opts?.outputDeviceId;
+    const sinkAudio = audio as unknown as { setSinkId?: (id: string) => Promise<void> };
+    if (
+      sinkTarget &&
+      sinkTarget !== "default" &&
+      !sinkTarget.startsWith("winmm:") &&
+      !sinkTarget.startsWith("sd:") &&
+      typeof sinkAudio.setSinkId === "function"
+    ) {
+      void sinkAudio.setSinkId(sinkTarget).catch(() => {});
+    }
     callbacks?.onStart?.();
     const finish = () => {
       URL.revokeObjectURL(url);
@@ -172,5 +195,27 @@ export function playBase64Wav(
   } catch {
     callbacks?.onEnd?.();
     return () => {};
+  }
+}
+
+export async function listBrowserAudioDevices(): Promise<{
+  microphones: Array<{ id: string; label: string }>;
+  speakers: Array<{ id: string; label: string }>;
+}> {
+  if (typeof navigator === "undefined" || !navigator.mediaDevices?.enumerateDevices) {
+    return { microphones: [], speakers: [] };
+  }
+  try {
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    return {
+      microphones: devs
+        .filter((d) => d.kind === "audioinput")
+        .map((d, i) => ({ id: d.deviceId, label: d.label || `Browser Microphone ${i + 1}` })),
+      speakers: devs
+        .filter((d) => d.kind === "audiooutput")
+        .map((d, i) => ({ id: d.deviceId, label: d.label || `Browser Speaker ${i + 1}` })),
+    };
+  } catch {
+    return { microphones: [], speakers: [] };
   }
 }

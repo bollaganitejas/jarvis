@@ -109,22 +109,33 @@ class OllamaEngine(InferenceEngine):
         tools: list[dict[str, Any]] | None = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
+        options: dict[str, Any] = {
+            "temperature": temperature,
+            "num_predict": max_tokens,
+            "num_ctx": int(kwargs.get("num_ctx") or self._num_ctx),
+        }
+        if kwargs.get("num_gpu") is not None:
+            options["num_gpu"] = int(kwargs["num_gpu"])
+
         body: dict[str, Any] = {
             "model": model,
             "messages": _messages_to_ollama(messages),
             "stream": False,
-            "options": {
-                "temperature": temperature,
-                "num_predict": max_tokens,
-                "num_ctx": int(kwargs.get("num_ctx") or self._num_ctx),
-            },
+            "options": options,
         }
+        if kwargs.get("keep_alive") is not None:
+            body["keep_alive"] = kwargs["keep_alive"]
         if tools:
             body["tools"] = tools
 
+        req_timeout = float(kwargs.get("timeout_seconds") or self._timeout)
         try:
             with self._client() as client:
-                resp = client.post("/api/chat", json=body)
+                resp = client.post("/api/chat", json=body, timeout=req_timeout)
+        except httpx.TimeoutException as exc:
+            raise EngineConnectionError(
+                f"Ollama request timed out after {req_timeout}s at {self._host} for model {model!r}."
+            ) from exc
         except httpx.HTTPError as exc:
             raise EngineConnectionError(
                 f"Cannot connect to Ollama at {self._host}: {exc}. Start `ollama serve`."
@@ -162,23 +173,30 @@ class OllamaEngine(InferenceEngine):
         tools: list[dict[str, Any]] | None = None,
         **kwargs: Any,
     ) -> AsyncIterator[StreamChunk]:
+        options: dict[str, Any] = {
+            "temperature": temperature,
+            "num_predict": max_tokens,
+            "num_ctx": int(kwargs.get("num_ctx") or self._num_ctx),
+        }
+        if kwargs.get("num_gpu") is not None:
+            options["num_gpu"] = int(kwargs["num_gpu"])
+
         body: dict[str, Any] = {
             "model": model,
             "messages": _messages_to_ollama(messages),
             "stream": True,
-            "options": {
-                "temperature": temperature,
-                "num_predict": max_tokens,
-                "num_ctx": int(kwargs.get("num_ctx") or self._num_ctx),
-            },
+            "options": options,
         }
+        if kwargs.get("keep_alive") is not None:
+            body["keep_alive"] = kwargs["keep_alive"]
         if tools:
             body["tools"] = tools
 
+        req_timeout = float(kwargs.get("timeout_seconds") or self._timeout)
         try:
             async with httpx.AsyncClient(
                 base_url=self._host,
-                timeout=self._timeout,
+                timeout=req_timeout,
                 transport=self._async_transport,
             ) as client:
                 async with client.stream("POST", "/api/chat", json=body) as resp:
@@ -211,6 +229,10 @@ class OllamaEngine(InferenceEngine):
                             finish_reason="stop" if done else None,
                             model=str(obj.get("model") or model),
                         )
+        except httpx.TimeoutException as exc:
+            raise EngineConnectionError(
+                f"Ollama streaming request timed out after {req_timeout}s at {self._host}."
+            ) from exc
         except httpx.HTTPError as exc:
             raise EngineConnectionError(f"Ollama streaming failure at {self._host}: {exc}") from exc
 
@@ -277,6 +299,34 @@ class OllamaEngine(InferenceEngine):
                 return None
         except httpx.HTTPError:
             return None
+
+    def running_models(self) -> list[dict[str, Any]]:
+        """Query `/api/ps` returning local models currently pinned in RAM/VRAM."""
+        try:
+            with self._client() as client:
+                resp = client.get("/api/ps", timeout=1.5)
+                if resp.status_code >= 400:
+                    return []
+                data = resp.json()
+                models = data.get("models")
+                return [m for m in models if isinstance(m, dict)] if isinstance(models, list) else []
+        except httpx.HTTPError:
+            return []
+
+    def unload_model(self, model_name: str) -> bool:
+        """Best-effort unload of a loaded Ollama model (`keep_alive=0`) to free VRAM/RAM."""
+        if not model_name:
+            return False
+        try:
+            with self._client() as client:
+                resp = client.post(
+                    "/api/chat",
+                    json={"model": model_name, "messages": [], "keep_alive": 0},
+                    timeout=1.5,
+                )
+                return resp.status_code < 400
+        except httpx.HTTPError:
+            return False
 
     def health(self) -> bool:
         try:

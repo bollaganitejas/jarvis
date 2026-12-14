@@ -85,7 +85,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   theme: initialTheme,
   systemInfo: null,
   connected: false,
-  selectedModel: "qwen3.5:2b",
+  selectedModel: "qwen2.5:3b",
   selectedAgent: "simple",
   taskType: "",
   modelOverride: false,

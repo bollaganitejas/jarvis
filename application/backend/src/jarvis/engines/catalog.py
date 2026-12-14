@@ -12,6 +12,28 @@ from jarvis.core.registry import EngineRegistry, ModelRegistry
 from jarvis.core.types import ModelSpec
 
 BUILTIN_MODELS: tuple[ModelSpec, ...] = (
+    ModelSpec(
+        "qwen2.5:3b",
+        "ollama",
+        "ollama",
+        3.0,
+        32768,
+        True,
+        False,
+        2.4,
+        tags=["assistant", "local-default"],
+    ),
+    ModelSpec(
+        "qwen2.5-coder:3b",
+        "ollama",
+        "ollama",
+        3.0,
+        32768,
+        True,
+        False,
+        2.4,
+        tags=["coding"],
+    ),
     ModelSpec("qwen3.5:2b", "ollama", "ollama", 2.0, 32768, True, False, 2.2),
     ModelSpec("qwen3.5:4b", "ollama", "ollama", 4.0, 32768, True, False, 4.1),
     ModelSpec("qwen3.5:9b", "ollama", "ollama", 9.0, 32768, True, False, 7.2),
@@ -185,3 +207,134 @@ def fetch_hf_model_info(model_id: str, *, token: str = "") -> dict[str, Any]:
     resp = httpx.get(f"https://huggingface.co/api/models/{encoded}", headers=headers, timeout=10.0)
     resp.raise_for_status()
     return json.loads(resp.text)
+
+
+def estimate_model_ram_gb(model_id: str) -> float:
+    """Estimate memory footprint in GB from catalog metadata or parameter tag (e.g. ':3b', ':7b')."""
+    if ModelRegistry.contains(model_id):
+        spec: ModelSpec = ModelRegistry.get(model_id)
+        if spec.estimated_vram_gb > 0:
+            return spec.estimated_vram_gb
+    low = model_id.lower()
+    if ":1.5b" in low or ":2b" in low:
+        return 2.0
+    if ":3b" in low:
+        return 2.4
+    if ":4b" in low:
+        return 4.1
+    if ":7b" in low or ":8b" in low or ":9b" in low:
+        return 6.5
+    if ":14b" in low:
+        return 10.5
+    if ":27b" in low or ":31b" in low or ":32b" in low:
+        return 20.0
+    return 2.5
+
+
+def check_models_health(
+    *,
+    config: Any,
+    hardware: Any,
+    connectivity: Any = None,
+    credentials: Any = None,
+    ollama_engine: Any = None,
+) -> dict[str, Any]:
+    """Detect local Ollama availability, loaded VRAM models, hardware fit & cloud readiness."""
+    from jarvis.core.hardware import detect_live_resources
+
+    register_builtin_models()
+    ollama = ollama_engine or get_engine_instance("ollama", host=config.engine.host, timeout_seconds=1.2)
+    ollama_online = bool(ollama.health())
+    installed_list: list[str] = list(ollama.list_models()) if ollama_online else []
+    running_list: list[dict[str, Any]] = (
+        list(ollama.running_models()) if ollama_online and hasattr(ollama, "running_models") else []
+    )
+    loaded_names = {str(m.get("name") or "") for m in running_list if isinstance(m, dict)}
+
+    live_hw = detect_live_resources(
+        include_gpu=bool(hardware.gpu and getattr(hardware.gpu, "vendor", "") == "nvidia")
+    )
+    vram_total = float(hardware.gpu.vram_gb) if getattr(hardware, "gpu", None) else 0.0
+    has_gpu = bool(getattr(hardware, "gpu", None) and vram_total > 0)
+
+    roles = {
+        "assistant": config.intelligence.default_model,
+        "coding": config.intelligence.task_routes.get("coding", "qwen2.5-coder:3b"),
+        "fallback": config.intelligence.fallback_model,
+    }
+    configured_health: dict[str, dict[str, Any]] = {}
+    for role_name, mid in roles.items():
+        req_gb = estimate_model_ram_gb(mid)
+        is_local = "/" not in mid
+        installed = any(m == mid or m.startswith(f"{mid}:") for m in installed_list) if is_local else False
+        fits_ram = float(getattr(hardware, "ram_gb", 8.0)) >= max(3.5, req_gb + 1.5)
+        fits_vram = has_gpu and vram_total >= req_gb
+        if not is_local:
+            device = "cloud"
+        elif not has_gpu:
+            device = "cpu"
+        elif fits_vram:
+            device = "gpu"
+        else:
+            device = "hybrid_cpu"
+
+        configured_health[role_name] = {
+            "model": mid,
+            "local": is_local,
+            "installed": installed,
+            "loaded": mid in loaded_names,
+            "estimated_ram_gb": req_gb,
+            "fits_ram": fits_ram,
+            "fits_vram": fits_vram,
+            "recommended_device": device,
+        }
+
+    key_status = credentials.cloud_key_status() if credentials is not None else {}
+    snap = connectivity.status_snapshot() if connectivity is not None else {}
+    offline_only = bool(snap.get("offline_only", config.intelligence.offline_only))
+    internet_ok = bool(snap.get("internet_reachable", not offline_only))
+
+    return {
+        "ollama": {
+            "host": config.engine.host,
+            "running": ollama_online,
+            "installed_models": installed_list,
+            "loaded_models": running_list,
+            "single_model_guard": bool(getattr(config.engine, "single_large_model_guard", True)),
+            "max_concurrent_local": int(getattr(config.engine, "max_concurrent_local", 1)),
+            "cpu_fallback_enabled": bool(getattr(config.engine, "allow_cpu_fallback", True)),
+        },
+        "hardware": {
+            "platform": hardware.platform,
+            "cpu_cores": hardware.cpu_count,
+            "ram_gb": hardware.ram_gb,
+            "ram_available_gb": live_hw.get("ram_available_gb"),
+            "memory_load_pct": live_hw.get("memory_load_pct"),
+            "gpu_name": hardware.gpu.name if hardware.gpu else None,
+            "vram_gb": vram_total,
+            "gpu_vram_used_gb": live_hw.get("gpu_vram_used_gb"),
+            "recommended_local_model": roles["assistant"],
+        },
+        "configured_models": configured_health,
+        "cloud_providers": {
+            "google": {
+                "enabled": bool(config.intelligence.enabled_providers.get("google", True)),
+                "has_api_key": bool(key_status.get("google", False)),
+                "available_now": bool(
+                    not offline_only
+                    and internet_ok
+                    and config.intelligence.enabled_providers.get("google", True)
+                    and key_status.get("google", False)
+                ),
+                "note": (
+                    "Official GEMINI_API_KEY required "
+                    "(consumer Gemini subscription does not grant API access)."
+                ),
+            },
+            "anthropic": {
+                "enabled": bool(config.intelligence.enabled_providers.get("anthropic", False)),
+                "has_api_key": bool(key_status.get("anthropic", False)),
+                "optional_future": True,
+            },
+        },
+    }

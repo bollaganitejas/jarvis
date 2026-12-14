@@ -26,6 +26,7 @@ from jarvis.api.schemas import (
     TraceFeedbackRequest,
     TTSRequest,
     VoiceCommandRequest,
+    VoiceServiceControlRequest,
     VoiceSettingsUpdateRequest,
     VoiceWakeRequest,
 )
@@ -34,7 +35,7 @@ from jarvis.core.container import RuntimeContainer
 from jarvis.core.registry import MinerRegistry, SpeechRegistry, TTSRegistry
 from jarvis.engines.routing import OfflineModeError
 from jarvis.security import build_data_boundary_report, verify_webhook_hmac
-from jarvis.speech import offline_speech_readiness, speech_health_summary
+from jarvis.speech import VoiceResourceLimitError, offline_speech_readiness, speech_health_summary
 
 
 def create_ops_router(container: RuntimeContainer) -> APIRouter:
@@ -402,6 +403,7 @@ def create_ops_router(container: RuntimeContainer) -> APIRouter:
         stt_backend: str | None = None,
         require_wake: bool = True,
         speak: bool | None = None,
+        bypass_vad: bool = False,
     ) -> dict[str, Any]:
         if container.voice_controller is None:
             raise HTTPException(status_code=503, detail="Voice controller unavailable.")
@@ -412,11 +414,36 @@ def create_ops_router(container: RuntimeContainer) -> APIRouter:
                 stt_backend=stt_backend,
                 require_wake=require_wake,
                 speak=speak,
+                bypass_vad=bypass_vad,
             )
         except OfflineModeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except VoiceResourceLimitError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @router.get("/v1/voice/devices")
+    def voice_devices() -> dict[str, Any]:
+        if container.voice_controller is None:
+            raise HTTPException(status_code=503, detail="Voice controller unavailable.")
+        return container.voice_controller.list_devices()
+
+    @router.post("/v1/voice/calibrate")
+    async def voice_calibrate(file: Annotated[UploadFile, File()]) -> dict[str, Any]:
+        if container.voice_controller is None:
+            raise HTTPException(status_code=503, detail="Voice controller unavailable.")
+        data = await file.read()
+        try:
+            return container.voice_controller.calibrate_microphone(data)
+        except VoiceResourceLimitError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+
+    @router.post("/v1/voice/service")
+    def voice_service_control(req: VoiceServiceControlRequest) -> dict[str, Any]:
+        if container.voice_controller is None:
+            raise HTTPException(status_code=503, detail="Voice controller unavailable.")
+        return container.voice_controller.service_control(req.action)
 
     @router.post("/v1/voice/settings")
     def update_voice_settings(req: VoiceSettingsUpdateRequest) -> dict[str, Any]:

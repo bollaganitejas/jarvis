@@ -1,7 +1,8 @@
-import { ArrowRight, CheckCircle2, Cpu, Download, HardDrive, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { ArrowRight, CheckCircle2, Cpu, Download, HardDrive, RefreshCw, ShieldCheck, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { jarvisApi } from "../lib/api";
-import type { ModelItem, RuntimeStatus } from "../lib/types";
+import type { ModelItem, ModelsHealthReport, RuntimeStatus } from "../lib/types";
 import { useAppStore } from "../store";
 
 const TASK_KEYS = ["general", "coding", "complex", "classification", "voice", "security_research"];
@@ -9,8 +10,9 @@ const TASK_KEYS = ["general", "coding", "complex", "classification", "voice", "s
 export function ModelsPage() {
   const [models, setModels] = useState<ModelItem[]>([]);
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
+  const [health, setHealth] = useState<ModelsHealthReport | null>(null);
   const [routes, setRoutes] = useState<Record<string, string>>({});
-  const [pullName, setPullName] = useState("qwen2.5-coder:7b");
+  const [pullName, setPullName] = useState("qwen2.5-coder:3b");
   const [previewPrompt, setPreviewPrompt] = useState("Refactor this Python module and explain complexity");
   const [previewOut, setPreviewOut] = useState<{
     engine: string;
@@ -24,12 +26,18 @@ export function ModelsPage() {
 
   const selectedModel = useAppStore((s) => s.selectedModel);
   const setSelectedModel = useAppStore((s) => s.setSelectedModel);
+  const refreshRuntimeStatus = useAppStore((s) => s.refreshRuntimeStatus);
 
   const load = async () => {
     try {
-      const [mRes, rRes] = await Promise.all([jarvisApi.models(), jarvisApi.runtimeStatus()]);
+      const [mRes, rRes, hRes] = await Promise.all([
+        jarvisApi.models(),
+        jarvisApi.runtimeStatus(),
+        jarvisApi.modelsHealth().catch(() => null),
+      ]);
       setModels(mRes.data);
       setStatus(rRes);
+      if (hRes) setHealth(hRes);
       setRoutes(rRes.task_routes ?? {});
       setErr("");
     } catch (e) {
@@ -86,6 +94,18 @@ export function ModelsPage() {
     }
   };
 
+  const handleConsentToggle = async (field: "history" | "documents" | "source_code", val: boolean) => {
+    setErr("");
+    try {
+      const next = await jarvisApi.setRuntimeMode({ cloud_consent: { [field]: val } });
+      setStatus(next);
+      await refreshRuntimeStatus();
+      setMsg("Updated cloud privacy & data sharing permissions.");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Failed updating consent permissions");
+    }
+  };
+
   const handlePreview = async () => {
     setErr("");
     try {
@@ -102,16 +122,24 @@ export function ModelsPage() {
         <div>
           <h1 className="text-xl font-semibold text-slate-100">Model Management & Intelligent Routing</h1>
           <p className="text-sm text-slate-400">
-            Manage local Ollama models for offline inference, inspect cloud catalog entries, and configure task routing.
+            Manage local Ollama models (`qwen2.5:3b` / `qwen2.5-coder:3b`), monitor GTX 1650 / RAM health, and control cloud permissions.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void load()}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:border-cyan-500/50"
-        >
-          <RefreshCw className="h-3.5 w-3.5" /> Refresh
-        </button>
+        <div className="flex gap-2">
+          <Link
+            to="/providers"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/20"
+          >
+            Providers & Keys
+          </Link>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:border-cyan-500/50"
+          >
+            <RefreshCw className="h-3.5 w-3.5" /> Refresh
+          </button>
+        </div>
       </div>
 
       {msg && (
@@ -154,7 +182,82 @@ export function ModelsPage() {
           </div>
           <div className="text-xs text-slate-400">
             Active global model: <span className="font-mono text-cyan-300">{selectedModel}</span> · Fallback local:{" "}
-            <span className="font-mono text-emerald-300">{status?.fallback_model ?? "qwen3.5:2b"}</span>
+            <span className="font-mono text-emerald-300">{status?.fallback_model ?? "qwen2.5:3b"}</span>
+          </div>
+
+          {health && (
+            <div className="rounded-lg border border-cyan-500/20 bg-slate-950/70 p-3 text-xs space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-cyan-200">Local Engine Health & Memory Guard</span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                    health.ollama.running
+                      ? "bg-emerald-500/20 text-emerald-300"
+                      : "bg-rose-500/20 text-rose-300"
+                  }`}
+                >
+                  {health.ollama.running ? "Ollama Online" : "Ollama Stopped"}
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-400">
+                Guard: single-model residency ({health.ollama.single_model_guard ? "ON" : "OFF"}) · max concurrency{" "}
+                {health.ollama.max_concurrent_local} · CPU fallback {health.ollama.cpu_fallback_enabled ? "ON" : "OFF"}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                Hardware: {health.hardware.ram_gb} GB RAM{" "}
+                {health.hardware.gpu_name ? `· ${health.hardware.gpu_name} (${health.hardware.vram_gb} GB VRAM)` : "· CPU mode"}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {Object.entries(health.configured_models).map(([role, info]) => (
+                  <span
+                    key={role}
+                    className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
+                      info.installed
+                        ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+                        : "border-amber-500/35 bg-amber-500/10 text-amber-300"
+                    }`}
+                  >
+                    {role}: {info.model} ({info.installed ? "ready" : "not pulled"} · {info.recommended_device})
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 text-xs space-y-2">
+            <div className="flex items-center gap-1.5 font-semibold text-slate-200">
+              <ShieldCheck className="h-3.5 w-3.5 text-cyan-400" />
+              Cloud Privacy & Consent Permissions
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Private documents, source code, and conversation history remain local unless explicitly enabled below (disabled automatically in Offline Mode).
+            </p>
+            <div className="flex flex-wrap gap-4 pt-1 text-[11px] text-slate-300">
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={Boolean(status?.cloud_consent?.history)}
+                  onChange={(e) => void handleConsentToggle("history", e.target.checked)}
+                />
+                Allow conversation history
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={Boolean(status?.cloud_consent?.documents)}
+                  onChange={(e) => void handleConsentToggle("documents", e.target.checked)}
+                />
+                Allow private documents
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={Boolean(status?.cloud_consent?.source_code)}
+                  onChange={(e) => void handleConsentToggle("source_code", e.target.checked)}
+                />
+                Allow source code
+              </label>
+            </div>
           </div>
         </div>
 

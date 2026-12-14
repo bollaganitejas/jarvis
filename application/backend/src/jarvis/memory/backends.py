@@ -262,6 +262,30 @@ class SQLiteFTSMemory(MemoryBackend):
             )
         return results
 
+    def list_recent(self, *, limit: int = 15) -> list[RetrievalResult]:
+        """Return most recently stored non-deleted chunks cleanly."""
+        with self._db._lock:
+            rows = self._db._conn.execute(
+                """
+                SELECT doc_id, content, source, metadata
+                FROM knowledge_chunks
+                WHERE deleted_at IS NULL
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (max(1, int(limit)),),
+            ).fetchall()
+        return [
+            RetrievalResult(
+                doc_id=row["doc_id"],
+                content=row["content"],
+                score=1.0,
+                source=row["source"],
+                metadata=json.loads(row["metadata"] or "{}"),
+            )
+            for row in rows
+        ]
+
     def delete(self, doc_id: str) -> bool:
         with self._db._lock:
             cur = self._db._conn.execute(

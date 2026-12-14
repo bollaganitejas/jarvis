@@ -154,13 +154,24 @@ export function ChatPage() {
         const wavBlob = await micRef.current.stop();
         micRef.current = null;
         setVoiceBanner("Transcribing & dispatching voice directive...");
-        const res = await jarvisApi.voiceAudio(wavBlob, false, true);
+        const res = await jarvisApi.voiceAudio(
+          wavBlob,
+          !(voiceStatus?.settings.push_to_talk ?? true),
+          true
+        );
         setVoiceBanner(res.response || res.transcript || "Voice directive processed.");
         if (res.audio?.audio_base64) {
-          stopAudioRef.current = playBase64Wav(res.audio.audio_base64, {
-            onStart: () => setSpeakingNow(true),
-            onEnd: () => setSpeakingNow(false),
-          });
+          stopAudioRef.current = playBase64Wav(
+            res.audio.audio_base64,
+            {
+              onStart: () => setSpeakingNow(true),
+              onEnd: () => setSpeakingNow(false),
+            },
+            {
+              volume: voiceStatus?.settings.volume ?? 1.0,
+              outputDeviceId: voiceStatus?.settings.output_device,
+            }
+          );
         }
         if (res.ui_action?.type === "navigate" && res.ui_action.route) {
           navigate(res.ui_action.route);
@@ -174,11 +185,20 @@ export function ChatPage() {
       return;
     }
 
+    if (voiceStatus?.settings.voice_enabled === false) {
+      setVoiceBanner("Voice pipeline is disabled in Voice Settings.");
+      return;
+    }
+
     try {
       await jarvisApi.voiceWake("hey jarvis").catch(() => {});
-      micRef.current = await startMicCapture(setAudioLevels, 24);
+      micRef.current = await startMicCapture(
+        setAudioLevels,
+        24,
+        voiceStatus?.settings.input_device
+      );
       setMicListening(true);
-      setVoiceBanner("Listening... click Mic again to send WAV audio.");
+      setVoiceBanner("Listening... click again to send speech.");
       await refreshVoiceStatus();
     } catch (err) {
       setMicListening(false);
@@ -224,6 +244,10 @@ export function ChatPage() {
     runtimeStatus?.status ?? (runtimeStatus?.offline_only ? "offline_only" : "online");
   const isOffline = effectiveMode !== "online";
   const hw = systemInfo?.hardware;
+  const activeModelMeta = models.find((m) => m.id === selectedModel);
+  const activeProvider =
+    activeModelMeta?.owned_by ??
+    (selectedModel.includes("/") ? selectedModel.split("/")[0] : systemInfo?.default_provider ?? "ollama");
 
   return (
     <div className="mx-auto grid max-w-7xl grid-cols-1 gap-4 lg:grid-cols-12">
@@ -235,7 +259,9 @@ export function ChatPage() {
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 font-mono text-[11px] text-cyan-200">
                 <Cpu className="h-3.5 w-3.5 text-cyan-400" />
-                {selectedModel}
+                <span>{selectedModel}</span>
+                <span className="text-slate-400">·</span>
+                <span className="uppercase text-cyan-300">{activeProvider}</span>
                 {modelOverride && (
                   <span className="rounded bg-amber-500/20 px-1 text-[10px] text-amber-300">
                     MANUAL
@@ -251,7 +277,11 @@ export function ChatPage() {
                 }`}
               >
                 {isOffline ? <WifiOff className="h-3 w-3" /> : <Wifi className="h-3 w-3" />}
-                {effectiveMode.replace("_", "-")}
+                {runtimeStatus?.offline_only
+                  ? "Offline Mode (Local Only)"
+                  : isOffline
+                  ? "Offline Fallback Ready"
+                  : "Online Mode"}
               </span>
             </div>
 
@@ -282,8 +312,9 @@ export function ChatPage() {
             <div className="flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"
+                disabled={voiceStatus?.settings.voice_enabled === false}
                 onClick={() => void handleMicToggle()}
-                className={`inline-flex items-center gap-2 rounded-full border px-4 py-1.5 text-xs font-semibold transition ${
+                className={`inline-flex items-center gap-2 rounded-full border px-4 py-1.5 text-xs font-semibold transition disabled:opacity-45 ${
                   micListening
                     ? "border-cyan-400 bg-cyan-500/25 text-cyan-100 shadow-[0_0_16px_rgba(34,211,238,0.35)]"
                     : speakingNow
@@ -301,7 +332,8 @@ export function ChatPage() {
                   </>
                 ) : (
                   <>
-                    <Mic className="h-3.5 w-3.5" /> Voice Input
+                    <Mic className="h-3.5 w-3.5" />{" "}
+                    {voiceStatus?.settings.push_to_talk ? "Push to Talk" : "Voice Input"}
                   </>
                 )}
               </button>
@@ -445,6 +477,19 @@ export function ChatPage() {
                     {m.telemetry && (
                       <div className="mt-2 flex flex-wrap gap-2 border-t border-slate-800/80 pt-1.5 font-mono text-[10px] text-slate-400">
                         <span>{m.telemetry.model ?? selectedModel}</span>
+                        {m.telemetry.provider && (
+                          <span className="uppercase text-cyan-300">{m.telemetry.provider}</span>
+                        )}
+                        {m.telemetry.execution_device && (
+                          <span className="rounded bg-slate-800 px-1.5 text-slate-300">
+                            {m.telemetry.execution_device}
+                          </span>
+                        )}
+                        {m.telemetry.cpu_fallback_used && (
+                          <span className="rounded bg-sky-500/20 px-1.5 text-sky-300">
+                            CPU Fallback
+                          </span>
+                        )}
                         {m.telemetry.fallback_used && (
                           <span className="rounded bg-amber-500/20 px-1.5 text-amber-300">
                             Local Fallback

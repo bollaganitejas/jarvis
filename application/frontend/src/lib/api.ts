@@ -1,11 +1,13 @@
 import { consumeSSE } from "./sse";
 import type {
   ApprovalAction,
+  AudioDevicesResponse,
   BoundaryReport,
   ConnectorItem,
   DigestItem,
   ManagedAgent,
   ModelItem,
+  ModelsHealthReport,
   NotificationItem,
   NotificationSettings,
   PluginItem,
@@ -84,6 +86,7 @@ export const jarvisApi = {
   health: () => requestJson<{ status: string; version: string }>("/health"),
   info: () => requestJson<SystemInfo>("/v1/info"),
   models: () => requestJson<{ data: ModelItem[] }>("/v1/models"),
+  modelsHealth: () => requestJson<ModelsHealthReport>("/v1/models/health"),
   pullModel: (model: string, engine = "ollama") =>
     requestJson<Record<string, unknown>>("/v1/models/pull", {
       method: "POST",
@@ -98,8 +101,12 @@ export const jarvisApi = {
   // Runtime mode, routing & providers
   runtimeStatus: (refresh = false) =>
     requestJson<RuntimeStatus>(`/v1/runtime/status?refresh=${refresh ? "true" : "false"}`),
-  setRuntimeMode: (body: { offline_only?: boolean; auto_fallback_local?: boolean; fallback_model?: string }) =>
-    requestJson<RuntimeStatus>("/v1/runtime/mode", { method: "POST", body: JSON.stringify(body) }),
+  setRuntimeMode: (body: {
+    offline_only?: boolean;
+    auto_fallback_local?: boolean;
+    fallback_model?: string;
+    cloud_consent?: Record<string, boolean>;
+  }) => requestJson<RuntimeStatus>("/v1/runtime/mode", { method: "POST", body: JSON.stringify(body) }),
   updateRouter: (body: { task_routes?: Record<string, string>; per_agent_models?: Record<string, string> }) =>
     requestJson<RuntimeStatus>("/v1/runtime/router", { method: "POST", body: JSON.stringify(body) }),
   previewRoute: (body: {
@@ -225,6 +232,21 @@ export const jarvisApi = {
     }>("/v1/voice/command", {
       method: "POST",
       body: JSON.stringify({ transcript, require_wake: requireWake, speak }),
+    }),
+  voiceDevices: () => requestJson<AudioDevicesResponse>("/v1/voice/devices"),
+  async voiceCalibrate(blob: Blob): Promise<{
+    noise_floor_rms: number;
+    noise_floor_db: number;
+    recommended_vad_threshold: number;
+  }> {
+    const form = new FormData();
+    form.append("file", blob, "calibration.wav");
+    return requestJson("/v1/voice/calibrate", { method: "POST", body: form });
+  },
+  voiceServiceControl: (action: "start" | "stop" | "status") =>
+    requestJson<{ ok: boolean; worker: NonNullable<VoiceStatus["worker"]> }>("/v1/voice/service", {
+      method: "POST",
+      body: JSON.stringify({ action }),
     }),
   updateVoiceSettings: (body: Record<string, unknown>) =>
     requestJson<VoiceStatus>("/v1/voice/settings", { method: "POST", body: JSON.stringify(body) }),

@@ -55,9 +55,16 @@ def sanitize_analytics_payload(payload: dict[str, Any]) -> dict[str, Any]:
 class AnalyticsService:
     """Manages opt-in anonymous analytics & leaderboard state cleanly (disabled by default)."""
 
-    def __init__(self, *, home: Path, config: AnalyticsConfig) -> None:
+    def __init__(
+        self,
+        *,
+        home: Path,
+        config: AnalyticsConfig,
+        connectivity: Any = None,
+    ) -> None:
         self._home = home
         self._config = config
+        self._connectivity = connectivity
         self._state_path = home / "analytics_state.json"
 
     def _read_state(self) -> dict[str, Any]:
@@ -102,6 +109,8 @@ class AnalyticsService:
         *,
         transport: httpx.BaseTransport | None = None,
     ) -> dict[str, Any]:
+        if self._connectivity is not None and self._connectivity.offline_only:
+            return {"sent": False, "reason": "offline_mode"}
         st = self.status()
         if not st["enabled"]:
             return {"sent": False, "reason": "disabled_opt_out"}

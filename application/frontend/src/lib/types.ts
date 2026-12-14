@@ -12,6 +12,9 @@ export interface TelemetryStats {
   energy_joules?: number;
   energy_method?: string;
   fallback_used?: boolean;
+  provider?: string;
+  execution_device?: string;
+  cpu_fallback_used?: boolean;
 }
 
 export interface ChatToolCall {
@@ -52,6 +55,11 @@ export interface RuntimeStatus {
   auto_fallback_local?: boolean;
   default_model?: string;
   fallback_model?: string;
+  cloud_consent?: {
+    history: boolean;
+    documents: boolean;
+    source_code: boolean;
+  };
   enabled_providers?: Record<string, boolean>;
   task_routes?: Record<string, string>;
   per_agent_models?: Record<string, string>;
@@ -100,6 +108,7 @@ export interface VoiceStatus {
   last_response: string;
   pending_confirmations: string[];
   settings: {
+    voice_enabled?: boolean;
     wake_word_enabled: boolean;
     wake_phrases: string[];
     wake_sensitivity: number;
@@ -107,20 +116,52 @@ export interface VoiceStatus {
     tts_backend: string;
     voice: string;
     speed: number;
+    volume?: number;
+    pause_seconds?: number;
+    input_device?: string;
+    output_device?: string;
+    push_to_talk?: boolean;
+    vad_enabled?: boolean;
+    vad_threshold?: number;
+    noise_floor_rms?: number;
     follow_up_window_seconds: number;
     barge_in_enabled: boolean;
     speak_responses: boolean;
+    speak_notifications?: boolean;
+    continuous_recording?: boolean;
+    store_conversations?: boolean;
+  };
+  worker?: {
+    running: boolean;
+    queued: number;
+    max_queue_size: number;
+    max_audio_bytes: number;
+    max_concurrent_jobs: number;
+    processed_count: number;
+    dropped_count: number;
+    last_error: string;
   };
   readiness: {
     openwakeword: { installed: boolean; phrases: string[] };
-    faster_whisper: { installed: boolean; registered: boolean };
+    faster_whisper: { installed: boolean; model_size?: string; registered: boolean };
     piper: {
       binary_found: boolean;
       voices: string[];
+      recommended_uk_male_voices?: string[];
+      uk_male_installed?: string[];
       ready: boolean;
       registered: boolean;
     };
   };
+}
+
+export interface AudioDevicesResponse {
+  platform: string;
+  backend: string;
+  microphones: Array<{ id: string; index: number; name: string; backend: string }>;
+  speakers: Array<{ id: string; index: number; name: string; backend: string }>;
+  selected_input_device: string;
+  selected_output_device: string;
 }
 
 export interface NotificationItem {
@@ -155,6 +196,8 @@ export interface SystemInfo {
   version: string;
   default_model: string;
   default_engine: string;
+  default_provider?: string;
+  active_coding_model?: string;
   default_agent: string;
   security_profile: string;
   guardrail_mode: string;
@@ -404,6 +447,46 @@ export interface SkillItem {
   capabilities: string[];
   tools: string[];
   source_format: string;
+}
+
+export interface ModelsHealthReport {
+  ollama: {
+    host: string;
+    running: boolean;
+    installed_models: string[];
+    loaded_models: Array<{ name?: string; size_vram?: number }>;
+    single_model_guard: boolean;
+    max_concurrent_local: number;
+    cpu_fallback_enabled: boolean;
+  };
+  hardware: {
+    platform: string;
+    cpu_cores: number;
+    ram_gb: number;
+    ram_available_gb?: number | null;
+    memory_load_pct?: number | null;
+    gpu_name: string | null;
+    vram_gb: number;
+    gpu_vram_used_gb?: number | null;
+    recommended_local_model: string;
+  };
+  configured_models: Record<
+    string,
+    {
+      model: string;
+      local: boolean;
+      installed: boolean;
+      loaded: boolean;
+      estimated_ram_gb: number;
+      fits_ram: boolean;
+      fits_vram: boolean;
+      recommended_device: string;
+    }
+  >;
+  cloud_providers: {
+    google: { enabled: boolean; has_api_key: boolean; available_now: boolean; note: string };
+    anthropic: { enabled: boolean; has_api_key: boolean; optional_future: boolean };
+  };
 }
 
 export interface SecurityReportItem {

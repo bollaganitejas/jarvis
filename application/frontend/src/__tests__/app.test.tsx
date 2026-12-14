@@ -138,9 +138,17 @@ describe("Jarvis Frontend Utilities & App", () => {
       },
       readiness: {
         openwakeword: { installed: false, phrases: ["hey jarvis"] },
-        faster_whisper: { installed: false, registered: true },
+        faster_whisper: { installed: false, model_size: "tiny", registered: true },
         piper: { binary_found: false, voices: [], ready: false, registered: true },
       },
+    });
+    vi.spyOn(jarvisApi, "voiceDevices").mockResolvedValue({
+      platform: "windows",
+      backend: "windows_winmm",
+      microphones: [{ id: "default", index: -1, name: "System Default Microphone", backend: "system" }],
+      speakers: [{ id: "default", index: -1, name: "System Default Speaker", backend: "system" }],
+      selected_input_device: "default",
+      selected_output_device: "default",
     });
     const modeSpy = vi.spyOn(jarvisApi, "setRuntimeMode").mockResolvedValue({
       status: "offline_only",
@@ -279,7 +287,45 @@ describe("Jarvis Frontend Utilities & App", () => {
       skills_count: 1,
     });
     vi.spyOn(jarvisApi, "models").mockResolvedValue({
-      data: [{ id: "qwen3.5:2b", owned_by: "ollama", engine: "ollama", offline_capable: true }],
+      data: [
+        { id: "qwen2.5:3b", owned_by: "ollama", engine: "ollama", offline_capable: true },
+        { id: "qwen2.5-coder:3b", owned_by: "ollama", engine: "ollama", offline_capable: true },
+      ],
+    });
+    vi.spyOn(jarvisApi, "modelsHealth").mockResolvedValue({
+      ollama: {
+        host: "http://127.0.0.1:11434",
+        running: true,
+        installed_models: ["qwen2.5:3b"],
+        loaded_models: [{ name: "qwen2.5:3b" }],
+        single_model_guard: true,
+        max_concurrent_local: 1,
+        cpu_fallback_enabled: true,
+      },
+      hardware: {
+        platform: "windows",
+        cpu_cores: 8,
+        ram_gb: 8,
+        gpu_name: "NVIDIA GeForce GTX 1650",
+        vram_gb: 4,
+        recommended_local_model: "qwen2.5:3b",
+      },
+      configured_models: {
+        assistant: {
+          model: "qwen2.5:3b",
+          local: true,
+          installed: true,
+          loaded: true,
+          estimated_ram_gb: 2.4,
+          fits_ram: true,
+          fits_vram: true,
+          recommended_device: "gpu",
+        },
+      },
+      cloud_providers: {
+        google: { enabled: true, has_api_key: false, available_now: false, note: "API key required" },
+        anthropic: { enabled: false, has_api_key: false, optional_future: true },
+      },
     });
     vi.spyOn(jarvisApi, "pendingApprovals").mockResolvedValue({ pending: [] });
     vi.spyOn(jarvisApi, "notifications").mockResolvedValue({ notifications: [], unread_count: 0 });
@@ -318,9 +364,17 @@ describe("Jarvis Frontend Utilities & App", () => {
       },
       readiness: {
         openwakeword: { installed: false, phrases: ["hey jarvis"] },
-        faster_whisper: { installed: false, registered: true },
+        faster_whisper: { installed: false, model_size: "tiny", registered: true },
         piper: { binary_found: false, voices: [], ready: false, registered: true },
       },
+    });
+    vi.spyOn(jarvisApi, "voiceDevices").mockResolvedValue({
+      platform: "windows",
+      backend: "windows_winmm",
+      microphones: [{ id: "default", index: -1, name: "System Default Microphone", backend: "system" }],
+      speakers: [{ id: "default", index: -1, name: "System Default Speaker", backend: "system" }],
+      selected_input_device: "default",
+      selected_output_device: "default",
     });
     vi.spyOn(jarvisApi, "scheduledTasks").mockResolvedValue({ tasks: [] });
     vi.spyOn(jarvisApi, "managedAgents").mockResolvedValue({ agents: [] });
@@ -419,7 +473,7 @@ describe("Jarvis Frontend Utilities & App", () => {
       { label: /^Plugins$/i, expected: /Plugins/i },
       { label: /^Skills$/i, expected: /Skills Registry/i },
       { label: /^System Monitor$/i, expected: /Telemetry|Dashboard|Monitor/i },
-      { label: /^AI Models$/i, expected: /Models/i },
+      { label: /^AI Models$/i, expected: /Local Engine Health & Memory Guard|Cloud Privacy & Consent Permissions/i },
       { label: /^Voice Settings$/i, expected: /Offline Voice Pipeline/i },
       { label: /^General Settings$/i, expected: /Settings/i },
       { label: /^Command Centre$/i, expected: /J\.A\.R\.V\.I\.S\. Command Console Ready/i },

@@ -228,5 +228,5 @@ def recommend_model(hw: HardwareInfo, engine: str = "ollama") -> str:
     if avail >= 6.0:
         return "qwen3.5:4b"
     if avail >= 3.0:
-        return "qwen3.5:2b"
+        return "qwen2.5:3b"
     return ""

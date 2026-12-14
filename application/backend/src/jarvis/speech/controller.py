@@ -12,11 +12,21 @@ from pathlib import Path
 from typing import Any
 
 from jarvis.core.events import EventBus, EventType
+from jarvis.core.hardware import detect_hardware, detect_live_resources
 from jarvis.core.paths import get_jarvis_home
 from jarvis.core.registry import SpeechRegistry, TTSRegistry
 from jarvis.core.types import Message, Role
+from jarvis.engines.catalog import check_models_health
 from jarvis.engines.routing import OfflineModeError
-from jarvis.speech.offline import OpenWakeWordDetector, offline_speech_readiness
+from jarvis.speech.background import BackgroundVoiceWorker
+from jarvis.speech.devices import list_audio_devices
+from jarvis.speech.offline import (
+    OpenWakeWordDetector,
+    _scale_wav_volume,
+    calibrate_microphone_noise,
+    detect_voice_activity,
+    offline_speech_readiness,
+)
 
 _CLOUD_SPEECH_BACKENDS = {"openai_whisper", "deepgram", "openai", "cartesia", "elevenlabs"}
 
@@ -42,16 +52,28 @@ _DESTRUCTIVE_RE = re.compile(
 class VoiceSettings:
     """User-configurable voice & offline audio pipeline settings."""
 
+    voice_enabled: bool = True
     wake_word_enabled: bool = True
     wake_phrases: list[str] = field(default_factory=lambda: ["hey jarvis", "wake up jarvis"])
     wake_sensitivity: float = 0.5
     stt_backend: str = "faster_whisper"
     tts_backend: str = "piper"
-    voice: str = "en_US-lessac-medium"
+    voice: str = "en_GB-alan-medium"
     speed: float = 1.0
+    volume: float = 1.0
+    pause_seconds: float = 0.2
+    input_device: str = "default"
+    output_device: str = "default"
+    push_to_talk: bool = True
+    vad_enabled: bool = True
+    vad_threshold: float = 0.012
+    noise_floor_rms: float = 0.005
     follow_up_window_seconds: float = 15.0
     barge_in_enabled: bool = True
     speak_responses: bool = True
+    speak_notifications: bool = False
+    continuous_recording: bool = False
+    store_conversations: bool = False
 
 
 @dataclass(slots=True)
@@ -119,6 +141,62 @@ def parse_voice_intent(transcript: str, wake_phrases: list[str] | tuple[str, ...
             sensitive=True,
             requires_confirmation=False,
             blocked_reason="Arbitrary shell command execution from voice transcripts is disabled.",
+        )
+
+    if any(p in low for p in ("stop speaking", "stop talking", "be quiet", "cancel speech", "shut up")):
+        return VoiceIntent(intent="stop_speaking", summary="Understood. Stopping speech.")
+
+    if any(p in low for p in ("good morning", "morning jarvis")):
+        return VoiceIntent(intent="morning_briefing", summary="Good morning.")
+
+    if any(
+        p in low
+        for p in (
+            "open my development workspace",
+            "open development workspace",
+            "open projects",
+            "show projects",
+        )
+    ):
+        return VoiceIntent(
+            intent="navigate",
+            summary="Certainly. Opening your development workspace.",
+            route="/projects",
+        )
+
+    if any(
+        p in low
+        for p in (
+            "how is my computer performing",
+            "computer performance",
+            "system performance",
+        )
+    ):
+        return VoiceIntent(
+            intent="system_performance",
+            summary="Inspecting system performance metrics.",
+            plugin_id="system_info",
+        )
+
+    if any(
+        p in low for p in ("what tasks are running", "running tasks", "active tasks", "show running tasks")
+    ):
+        return VoiceIntent(
+            intent="running_tasks",
+            summary="Checking active tasks and managed agents.",
+            route="/tasks",
+        )
+
+    if any(p in low for p in ("summarize my notes", "summarise my notes", "summarize notes")):
+        return VoiceIntent(
+            intent="summarize_notes",
+            summary="Summarizing your private local notes.",
+        )
+
+    if any(p in low for p in ("check your system health", "check system health", "system health")):
+        return VoiceIntent(
+            intent="system_health",
+            summary="Inspecting local engine, model, and hardware health.",
         )
 
     if any(
@@ -251,6 +329,12 @@ class VoiceController:
         notification_service: Any = None,
         security_research: Any = None,
         plugin_manager: Any = None,
+        memory_store: Any = None,
+        task_scheduler: Any = None,
+        agent_manager: Any = None,
+        hardware: Any = None,
+        config: Any = None,
+        worker: BackgroundVoiceWorker | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._home = Path(home) if home is not None else get_jarvis_home(create=True)
@@ -263,6 +347,12 @@ class VoiceController:
         self._notifications = notification_service
         self._security = security_research
         self._plugins = plugin_manager
+        self._memory = memory_store
+        self._scheduler = task_scheduler
+        self._agent_manager = agent_manager
+        self._hardware = hardware
+        self._config = config
+        self._worker = worker or BackgroundVoiceWorker()
 
         self.settings = VoiceSettings()
         self._load_settings()
@@ -279,6 +369,10 @@ class VoiceController:
             sensitivity=self.settings.wake_sensitivity,
         )
 
+    def shutdown(self) -> None:
+        """Stop bounded background voice worker cleanly during runtime teardown."""
+        self._worker.stop()
+
     def _load_settings(self) -> None:
         if not self._settings_path.is_file():
             return
@@ -290,6 +384,8 @@ class VoiceController:
             return
         if "wake_word_enabled" in data:
             self.settings.wake_word_enabled = bool(data["wake_word_enabled"])
+        if "voice_enabled" in data:
+            self.settings.voice_enabled = bool(data["voice_enabled"])
         if isinstance(data.get("wake_phrases"), list) and data["wake_phrases"]:
             self.settings.wake_phrases = [
                 str(p).strip().lower() for p in data["wake_phrases"] if str(p).strip()
@@ -304,6 +400,22 @@ class VoiceController:
             self.settings.voice = str(data["voice"])
         if "speed" in data:
             self.settings.speed = max(0.5, min(2.0, float(data["speed"])))
+        if "volume" in data:
+            self.settings.volume = max(0.0, min(1.5, float(data["volume"])))
+        if "pause_seconds" in data:
+            self.settings.pause_seconds = max(0.0, min(1.5, float(data["pause_seconds"])))
+        if data.get("input_device"):
+            self.settings.input_device = str(data["input_device"])
+        if data.get("output_device"):
+            self.settings.output_device = str(data["output_device"])
+        if "push_to_talk" in data:
+            self.settings.push_to_talk = bool(data["push_to_talk"])
+        if "vad_enabled" in data:
+            self.settings.vad_enabled = bool(data["vad_enabled"])
+        if "vad_threshold" in data:
+            self.settings.vad_threshold = max(0.001, min(0.5, float(data["vad_threshold"])))
+        if "noise_floor_rms" in data:
+            self.settings.noise_floor_rms = max(0.0, min(0.5, float(data["noise_floor_rms"])))
         if "follow_up_window_seconds" in data:
             self.settings.follow_up_window_seconds = max(
                 0.0, min(120.0, float(data["follow_up_window_seconds"]))
@@ -312,6 +424,12 @@ class VoiceController:
             self.settings.barge_in_enabled = bool(data["barge_in_enabled"])
         if "speak_responses" in data:
             self.settings.speak_responses = bool(data["speak_responses"])
+        if "speak_notifications" in data:
+            self.settings.speak_notifications = bool(data["speak_notifications"])
+        if "continuous_recording" in data:
+            self.settings.continuous_recording = bool(data["continuous_recording"])
+        if "store_conversations" in data:
+            self.settings.store_conversations = bool(data["store_conversations"])
 
     def _persist_settings(self) -> None:
         self._home.mkdir(parents=True, exist_ok=True)
@@ -332,12 +450,29 @@ class VoiceController:
                 },
             )
 
+    def _list_scheduled_tasks(self) -> list[dict[str, Any]]:
+        if self._scheduler is None:
+            return []
+        store = getattr(self._scheduler, "store", None)
+        if store is not None and callable(getattr(store, "list_tasks", None)):
+            return list(store.list_tasks())
+        if callable(getattr(self._scheduler, "list_tasks", None)):
+            return list(self._scheduler.list_tasks())
+        return []
+
     def is_follow_up_active(self) -> bool:
         with self._lock:
             return self._follow_up_until > time.time()
 
     def update_settings(self, **kwargs: Any) -> dict[str, Any]:
         with self._lock:
+            if "voice_enabled" in kwargs and kwargs["voice_enabled"] is not None:
+                self.settings.voice_enabled = bool(kwargs["voice_enabled"])
+                if not self.settings.voice_enabled:
+                    self._state = "disabled"
+                    self._worker.stop()
+                elif self._state == "disabled":
+                    self._state = "idle"
             if "wake_word_enabled" in kwargs and kwargs["wake_word_enabled"] is not None:
                 self.settings.wake_word_enabled = bool(kwargs["wake_word_enabled"])
             if kwargs.get("wake_phrases"):
@@ -354,6 +489,22 @@ class VoiceController:
                 self.settings.voice = str(kwargs["voice"])
             if kwargs.get("speed") is not None:
                 self.settings.speed = max(0.5, min(2.0, float(kwargs["speed"])))
+            if kwargs.get("volume") is not None:
+                self.settings.volume = max(0.0, min(1.5, float(kwargs["volume"])))
+            if kwargs.get("pause_seconds") is not None:
+                self.settings.pause_seconds = max(0.0, min(1.5, float(kwargs["pause_seconds"])))
+            if kwargs.get("input_device") is not None:
+                self.settings.input_device = str(kwargs["input_device"])
+            if kwargs.get("output_device") is not None:
+                self.settings.output_device = str(kwargs["output_device"])
+            if "push_to_talk" in kwargs and kwargs["push_to_talk"] is not None:
+                self.settings.push_to_talk = bool(kwargs["push_to_talk"])
+            if "vad_enabled" in kwargs and kwargs["vad_enabled"] is not None:
+                self.settings.vad_enabled = bool(kwargs["vad_enabled"])
+            if kwargs.get("vad_threshold") is not None:
+                self.settings.vad_threshold = max(0.001, min(0.5, float(kwargs["vad_threshold"])))
+            if kwargs.get("noise_floor_rms") is not None:
+                self.settings.noise_floor_rms = max(0.0, min(0.5, float(kwargs["noise_floor_rms"])))
             if kwargs.get("follow_up_window_seconds") is not None:
                 self.settings.follow_up_window_seconds = max(
                     0.0, min(120.0, float(kwargs["follow_up_window_seconds"]))
@@ -362,6 +513,14 @@ class VoiceController:
                 self.settings.barge_in_enabled = bool(kwargs["barge_in_enabled"])
             if "speak_responses" in kwargs and kwargs["speak_responses"] is not None:
                 self.settings.speak_responses = bool(kwargs["speak_responses"])
+            if "speak_notifications" in kwargs and kwargs["speak_notifications"] is not None:
+                self.settings.speak_notifications = bool(kwargs["speak_notifications"])
+            if "continuous_recording" in kwargs and kwargs["continuous_recording"] is not None:
+                self.settings.continuous_recording = bool(kwargs["continuous_recording"])
+            if "store_conversations" in kwargs and kwargs["store_conversations"] is not None:
+                self.settings.store_conversations = bool(kwargs["store_conversations"])
+                if not self.settings.store_conversations:
+                    self._last_transcript = ""
             self._detector = OpenWakeWordDetector(
                 phrases=self.settings.wake_phrases,
                 sensitivity=self.settings.wake_sensitivity,
@@ -369,6 +528,37 @@ class VoiceController:
             self._persist_settings()
             self._emit("settings_updated")
             return self.status()
+
+    def list_devices(self) -> dict[str, Any]:
+        """Enumerate Windows-compatible microphone and speaker interfaces cleanly."""
+        devices = list_audio_devices()
+        return {
+            **devices,
+            "selected_input_device": self.settings.input_device,
+            "selected_output_device": self.settings.output_device,
+        }
+
+    def calibrate_microphone(self, audio_bytes: bytes) -> dict[str, Any]:
+        """Measure ambient microphone noise floor and persist a clean VAD threshold."""
+        self._worker.validate_audio_size(audio_bytes)
+        cal = calibrate_microphone_noise(audio_bytes)
+        with self._lock:
+            self.settings.noise_floor_rms = cal["noise_floor_rms"]
+            self.settings.vad_threshold = cal["recommended_vad_threshold"]
+            self._persist_settings()
+        self._emit("microphone_calibrated", cal)
+        return {**cal, "settings": asdict(self.settings)}
+
+    def service_control(self, action: str) -> dict[str, Any]:
+        """Start, stop, or inspect the bounded background voice processing worker."""
+        act = action.strip().lower()
+        if act == "start":
+            if not self.settings.voice_enabled:
+                return {"ok": False, "reason": "voice_disabled", "worker": self._worker.stats()}
+            self._worker.start()
+        elif act == "stop":
+            self._worker.stop()
+        return {"ok": True, "action": act, "worker": self._worker.stats()}
 
     def set_detector_scorer(self, scorer: Any) -> None:
         """Attach a custom audio frame scorer onto OpenWakeWordDetector."""
@@ -382,6 +572,15 @@ class VoiceController:
     def wake(self, *, phrase: str | None = None, audio_bytes: bytes | None = None) -> dict[str, Any]:
         """Trigger or validate wake-word activation and open the listening window."""
         with self._lock:
+            if not self.settings.voice_enabled:
+                return {
+                    "detected": False,
+                    "phrase": "",
+                    "score": 0.0,
+                    "engine": "disabled",
+                    "state": "disabled",
+                    "follow_up_until": 0.0,
+                }
             if audio_bytes is not None:
                 res = self._detector.detect_audio(audio_bytes)
             else:
@@ -428,9 +627,21 @@ class VoiceController:
         backend: str | None = None,
         voice: str | None = None,
         speed: float | None = None,
+        volume: float | None = None,
+        pause_seconds: float | None = None,
         fallback_to_local: bool = True,
     ) -> dict[str, Any]:
         """Synthesize spoken audio cleanly via Piper or fallback offline WAV generator."""
+        if not self.settings.voice_enabled:
+            return {
+                "audio_base64": "",
+                "byte_length": 0,
+                "backend": "disabled",
+                "voice": self.settings.voice,
+                "speed": self.settings.speed,
+                "interrupted": False,
+                "skipped": "voice_disabled",
+            }
         target_backend = (backend or self.settings.tts_backend or "piper").strip()
         if (
             self._connectivity is not None
@@ -445,6 +656,8 @@ class VoiceController:
 
         chosen_voice = voice or self.settings.voice
         chosen_speed = speed if speed is not None else self.settings.speed
+        chosen_volume = volume if volume is not None else self.settings.volume
+        chosen_pause = pause_seconds if pause_seconds is not None else self.settings.pause_seconds
         used_backend = target_backend
         audio_bytes = b""
 
@@ -452,7 +665,19 @@ class VoiceController:
             if TTSRegistry.contains(target_backend):
                 cls = TTSRegistry.get(target_backend)
                 adapter = cls(credentials=self._credentials)
-                audio_bytes = adapter.synthesize(text, voice=chosen_voice, speed=chosen_speed)
+                if target_backend == "piper":
+                    audio_bytes = adapter.synthesize(
+                        text,
+                        voice=chosen_voice,
+                        speed=chosen_speed,
+                        volume=chosen_volume,
+                        sentence_pause_seconds=chosen_pause,
+                    )
+                else:
+                    audio_bytes = _scale_wav_volume(
+                        adapter.synthesize(text, voice=chosen_voice, speed=chosen_speed),
+                        chosen_volume,
+                    )
             else:
                 raise RuntimeError(f"Unknown TTS backend: {target_backend}")
         except RuntimeError:
@@ -461,8 +686,11 @@ class VoiceController:
                     self._state = "idle"
                 raise
             used_backend = "local"
-            audio_bytes = TTSRegistry.get("local")(credentials=self._credentials).synthesize(
-                text, voice=chosen_voice, speed=chosen_speed
+            audio_bytes = _scale_wav_volume(
+                TTSRegistry.get("local")(credentials=self._credentials).synthesize(
+                    text, voice=chosen_voice, speed=chosen_speed
+                ),
+                chosen_volume,
             )
 
         with self._lock:
@@ -557,6 +785,9 @@ class VoiceController:
         speak: bool | None = None,
     ) -> dict[str, Any]:
         """Parse and safely execute or confirm a recognized voice command."""
+        if not self.settings.voice_enabled:
+            return {"ok": True, "ignored": True, "reason": "voice_disabled", "state": "disabled"}
+
         raw = transcript.strip()
         if not raw:
             return {"ok": False, "ignored": True, "reason": "empty_transcript", "state": self._state}
@@ -574,7 +805,7 @@ class VoiceController:
             if self.settings.barge_in_enabled and self._state == "speaking":
                 self._interrupt_generation += 1
             self._state = "processing"
-            self._last_transcript = raw
+            self._last_transcript = raw if self.settings.store_conversations else ""
 
         intent = parse_voice_intent(raw, self.settings.wake_phrases)
         ui_action: dict[str, Any] | None = None
@@ -582,7 +813,11 @@ class VoiceController:
         response_text = ""
 
         if intent.intent == "wake_ack":
-            response_text = "Listening. How can I help?"
+            response_text = "Yes, I am listening. How may I assist you?"
+        elif intent.intent == "stop_speaking":
+            data = self.interrupt()
+            response_text = "Very well. Stopping speech."
+            speak = False
         elif intent.intent == "blocked_shell":
             response_text = "Blocked: voice commands cannot run arbitrary shell instructions."
         elif intent.intent == "confirm_action":
@@ -594,10 +829,112 @@ class VoiceController:
             conf = self.confirm_action(intent.plugin_args.get("approval_id", ""), approved=False)
             data = conf
             response_text = str(conf.get("response") or "")
+        elif intent.intent == "morning_briefing":
+            task_count = len(self._list_scheduled_tasks())
+            unread = (
+                len(self._notifications.list_notifications(unread_only=True, limit=10))
+                if self._notifications is not None
+                else 0
+            )
+            mode = self._connectivity.effective_status() if self._connectivity is not None else "online"
+            data = {"tasks": task_count, "unread_notifications": unread, "mode": mode}
+            response_text = (
+                f"Good morning. Jarvis systems are operating in {mode.replace('_', ' ')} mode "
+                f"with {task_count} scheduled task(s) and {unread} unread notification(s)."
+            )
+        elif intent.intent == "system_performance":
+            if self._plugins is not None:
+                res = self._plugins.execute("system_info", {}, agent_id="voice_controller")
+                info = res.get("result", {}) if isinstance(res, dict) else {}
+            else:
+                hw = self._hardware or detect_hardware()
+                info = {
+                    "cpu_cores": hw.cpu_count,
+                    "ram_gb": hw.ram_gb,
+                    "gpu_name": hw.gpu.name if hw.gpu else None,
+                }
+            live = detect_live_resources(include_gpu=bool(info.get("gpu_name")))
+            data = {**info, **live}
+            ram_free = live.get("ram_available_gb")
+            ram_str = (
+                f"{ram_free} of {info.get('ram_gb')} gigabytes free"
+                if ram_free is not None
+                else f"{info.get('ram_gb')} gigabytes total"
+            )
+            gpu_str = f"with {info['gpu_name']} ready" if info.get("gpu_name") else "on CPU"
+            response_text = (
+                f"Certainly. Your system has {info.get('cpu_cores', 0)} CPU cores, {ram_str}, "
+                f"operating {gpu_str}."
+            )
+        elif intent.intent == "running_tasks":
+            ui_action = {"type": "navigate", "route": "/tasks"}
+            sched_tasks = self._list_scheduled_tasks()
+            agents = self._agent_manager.list_agents() if self._agent_manager is not None else []
+            running_agents = [a for a in agents if a.get("status") in {"running", "active"}]
+            data = {"scheduled_tasks": sched_tasks, "running_agents": running_agents}
+            response_text = (
+                f"There are {len(sched_tasks)} scheduled task(s) and {len(running_agents)} "
+                f"active background agent(s)."
+            )
+        elif intent.intent == "summarize_notes":
+            notes_items: list[dict[str, Any]] = []
+            if self._plugins is not None:
+                try:
+                    res = self._plugins.execute(
+                        "local_notes_memory",
+                        {"action": "list_notes", "limit": 6},
+                        agent_id="voice_controller",
+                    )
+                    notes_items = list((res.get("result") or {}).get("items") or [])
+                except Exception:  # noqa: BLE001
+                    notes_items = []
+            if not notes_items:
+                data = {"notes_count": 0}
+                response_text = "Your local notes store currently has no recorded entries to summarize."
+            elif self._pipeline is not None:
+                joined = "\n".join(f"- {n.get('content', '')[:200]}" for n in notes_items[:6])
+                gen = self._pipeline.generate(
+                    [
+                        Message(
+                            role=Role.SYSTEM,
+                            content="Summarize these local notes concisely as a calm British AI assistant.",
+                        ),
+                        Message(role=Role.USER, content=joined),
+                    ],
+                    task_type="general",
+                )
+                response_text = str(gen.get("content") or "")
+                data = {"notes_count": len(notes_items), "model": gen.get("model")}
+            else:
+                response_text = f"You have {len(notes_items)} saved local note(s)."
+                data = {"notes_count": len(notes_items)}
+        elif intent.intent == "system_health":
+            hw = self._hardware or detect_hardware()
+            if self._config is not None:
+                health = check_models_health(
+                    config=self._config,
+                    hardware=hw,
+                    connectivity=self._connectivity,
+                    credentials=self._credentials,
+                    ollama_engine=getattr(self._pipeline, "_engines", {}).get("ollama")
+                    if self._pipeline is not None
+                    else None,
+                )
+                ollama_up = health["ollama"]["running"]
+                asst = health["configured_models"]["assistant"]["model"]
+                data = health
+                response_text = (
+                    f"System health nominal. Local Ollama engine is {'online' if ollama_up else 'standby'}, "
+                    f"active model is {asst}, running on {hw.ram_gb} gigabytes RAM."
+                )
+            else:
+                mode = self._connectivity.effective_status() if self._connectivity is not None else "online"
+                data = {"mode": mode, "ram_gb": hw.ram_gb}
+                response_text = f"System health nominal in {mode.replace('_', ' ')} mode."
         elif intent.intent == "mode_offline":
             if self._connectivity is not None:
                 data = self._connectivity.set_offline_only(True)
-            response_text = "Offline mode activated. Cloud requests are now disabled."
+            response_text = "Offline mode activated. All cloud requests and telemetry are now disabled."
         elif intent.intent == "mode_online":
             if self._connectivity is not None:
                 data = self._connectivity.set_offline_only(False)
@@ -613,14 +950,17 @@ class VoiceController:
                     "Say 'activate online mode' first."
                 )
             else:
-                target_model = intent.model or "qwen3.5:2b"
+                fallback_default = (
+                    self._config.intelligence.fallback_model if self._config is not None else "qwen2.5:3b"
+                )
+                target_model = intent.model or fallback_default
                 if self._connectivity is not None:
                     if target_model == "__fallback_local__":
                         target_model = self._connectivity.status_snapshot().get(
-                            "fallback_model", "qwen3.5:2b"
+                            "fallback_model", fallback_default
                         )
                     data = self._connectivity.update_mode_settings(default_model=target_model)
-                response_text = f"Switched active model to {target_model}."
+                response_text = f"Very well. Switched active model to {target_model}."
         elif intent.intent == "security_findings":
             ui_action = {"type": "navigate", "route": "/security"}
             if self._security is not None:
@@ -676,7 +1016,16 @@ class VoiceController:
         else:
             if self._pipeline is not None:
                 res = self._pipeline.generate(
-                    [Message(role=Role.USER, content=intent.query or raw)],
+                    [
+                        Message(
+                            role=Role.SYSTEM,
+                            content=(
+                                "You are Jarvis, a calm, intelligent British personal AI assistant. "
+                                "Keep spoken replies concise, articulate, and helpful."
+                            ),
+                        ),
+                        Message(role=Role.USER, content=intent.query or raw),
+                    ],
                     task_type="voice",
                 )
                 response_text = str(res.get("content") or "")
@@ -688,10 +1037,10 @@ class VoiceController:
             else:
                 response_text = f"Heard: {intent.query or raw}"
 
-        self._last_response = response_text
+        self._last_response = response_text if self.settings.store_conversations else ""
         should_speak = self.settings.speak_responses if speak is None else bool(speak)
         audio_payload: dict[str, Any] = {}
-        if should_speak and response_text:
+        if should_speak and response_text and self.settings.voice_enabled:
             try:
                 audio_payload = self.synthesize_speech(response_text, fallback_to_local=True)
             except Exception as exc:  # noqa: BLE001
@@ -725,8 +1074,13 @@ class VoiceController:
         stt_backend: str | None = None,
         require_wake: bool = True,
         speak: bool | None = None,
+        bypass_vad: bool = False,
     ) -> dict[str, Any]:
-        """Run offline STT transcription (with offline-only check) and execute the resulting intent."""
+        """Run bounded background STT transcription (with VAD & resource limits) and execute safely."""
+        if not self.settings.voice_enabled:
+            return {"ok": True, "ignored": True, "reason": "voice_disabled", "state": "disabled"}
+
+        self._worker.validate_audio_size(audio_bytes)
         backend_key = (stt_backend or self.settings.stt_backend or "faster_whisper").strip()
         if (
             self._connectivity is not None
@@ -734,6 +1088,19 @@ class VoiceController:
             and backend_key in _CLOUD_SPEECH_BACKENDS
         ):
             raise OfflineModeError(f"Cloud STT backend '{backend_key}' is blocked in offline-only mode.")
+
+        if self.settings.vad_enabled and not bypass_vad:
+            speech_detected, vad_stats = detect_voice_activity(
+                audio_bytes, vad_threshold=self.settings.vad_threshold
+            )
+            if not speech_detected:
+                return {
+                    "ok": True,
+                    "ignored": True,
+                    "reason": "silence_vad",
+                    "vad": vad_stats,
+                    "state": self._state,
+                }
 
         if require_wake and self.settings.wake_word_enabled and not self.is_follow_up_active():
             if self._state != "listening":
@@ -749,22 +1116,27 @@ class VoiceController:
 
         if not SpeechRegistry.contains(backend_key):
             raise RuntimeError(f"Unknown STT backend: {backend_key}")
-        stt = SpeechRegistry.get(backend_key)(credentials=self._credentials)
-        stt_out = stt.transcribe(audio_bytes)
-        text = str(stt_out.get("text") or "").strip()
-        cmd_res = self.process_transcript(text, require_wake=require_wake, speak=speak)
-        return {**cmd_res, "stt": stt_out}
+
+        def _bg_job() -> dict[str, Any]:
+            stt = SpeechRegistry.get(backend_key)(credentials=self._credentials)
+            stt_out = stt.transcribe(audio_bytes)
+            text = str(stt_out.get("text") or "").strip()
+            cmd_res = self.process_transcript(text, require_wake=require_wake, speak=speak)
+            return {**cmd_res, "stt": stt_out}
+
+        return self._worker.submit(_bg_job)
 
     def status(self) -> dict[str, Any]:
         with self._lock:
             return {
-                "state": self._state,
+                "state": "disabled" if not self.settings.voice_enabled else self._state,
                 "follow_up_active": self.is_follow_up_active(),
                 "follow_up_until": self._follow_up_until,
                 "last_wake_at": self._last_wake_at,
-                "last_transcript": self._last_transcript,
-                "last_response": self._last_response,
+                "last_transcript": self._last_transcript if self.settings.store_conversations else "",
+                "last_response": self._last_response if self.settings.store_conversations else "",
                 "pending_confirmations": list(self._pending_voice_actions.keys()),
                 "settings": asdict(self.settings),
+                "worker": self._worker.stats(),
                 "readiness": offline_speech_readiness(self._home),
             }

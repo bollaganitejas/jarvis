@@ -171,6 +171,7 @@ def build_runtime(
         credentials=container.credentials,
         engines=engines,
         connectivity=container.connectivity,
+        hardware=container.hardware,
     )
 
     # Agent Factory shared across managed agents, schedulers, channels, chat & A2A
@@ -236,7 +237,11 @@ def build_runtime(
         db_manager.observability, sidecar_path=container.home / "mining_sidecar.json"
     )
     container.digest_store = _build_agent("morning_digest")
-    container.analytics_service = AnalyticsService(home=container.home, config=resolved_cfg.analytics)
+    container.analytics_service = AnalyticsService(
+        home=container.home,
+        config=resolved_cfg.analytics,
+        connectivity=container.connectivity,
+    )
     container.plugin_manager = PluginManager(
         core_db=db_manager.core,
         config=resolved_cfg,
@@ -288,7 +293,13 @@ def build_runtime(
         plugin_manager=container.plugin_manager,
         notification_service=container.notification_service,
         security_research=container.security_research,
+        memory_store=container.memory_store,
+        task_scheduler=container.task_scheduler,
+        agent_manager=container.agent_manager,
+        hardware=container.hardware,
+        config=resolved_cfg,
     )
+    container.register_cleanup(container.voice_controller.shutdown)
     container.notification_service.attach_voice_controller(container.voice_controller)
 
     return container

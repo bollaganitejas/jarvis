@@ -204,6 +204,7 @@ class RuntimeModeRequest(BaseModel):
     offline_only: bool | None = None
     auto_fallback_local: bool | None = None
     fallback_model: str | None = None
+    cloud_consent: dict[str, bool] | None = None
 
 
 class RouterUpdateRequest(BaseModel):
@@ -239,6 +240,7 @@ class VoiceCommandRequest(BaseModel):
 
 
 class VoiceSettingsUpdateRequest(BaseModel):
+    voice_enabled: bool | None = None
     wake_word_enabled: bool | None = None
     wake_phrases: list[str] | None = None
     wake_sensitivity: float | None = None
@@ -246,9 +248,24 @@ class VoiceSettingsUpdateRequest(BaseModel):
     tts_backend: str | None = None
     voice: str | None = None
     speed: float | None = None
+    volume: float | None = None
+    pause_seconds: float | None = None
+    input_device: str | None = None
+    output_device: str | None = None
+    push_to_talk: bool | None = None
+    vad_enabled: bool | None = None
+    vad_threshold: float | None = None
+    noise_floor_rms: float | None = None
     follow_up_window_seconds: float | None = None
     barge_in_enabled: bool | None = None
     speak_responses: bool | None = None
+    speak_notifications: bool | None = None
+    continuous_recording: bool | None = None
+    store_conversations: bool | None = None
+
+
+class VoiceServiceControlRequest(BaseModel):
+    action: str = "status"
 
 
 class PluginInstallRequest(BaseModel):

@@ -16,12 +16,15 @@ from jarvis.core.types import HardwareInfo
 
 
 class IntelligenceConfig(BaseModel):
-    default_model: str = "qwen3.5:2b"
+    default_model: str = "qwen2.5:3b"
     preferred_engine: str = "ollama"
     provider: str = "ollama"
     offline_only: bool = False
     auto_fallback_local: bool = True
-    fallback_model: str = "qwen3.5:2b"
+    fallback_model: str = "qwen2.5:3b"
+    cloud_consent_history: bool = False
+    cloud_consent_documents: bool = False
+    cloud_consent_source_code: bool = False
     enabled_providers: dict[str, bool] = Field(
         default_factory=lambda: {
             "ollama": True,
@@ -37,10 +40,10 @@ class IntelligenceConfig(BaseModel):
     per_agent_models: dict[str, str] = Field(default_factory=dict)
     task_routes: dict[str, str] = Field(
         default_factory=lambda: {
-            "general": "qwen3.5:2b",
-            "classification": "qwen3.5:2b",
-            "voice": "qwen3.5:2b",
-            "coding": "qwen3.5:4b",
+            "general": "qwen2.5:3b",
+            "classification": "qwen2.5:3b",
+            "voice": "qwen2.5:3b",
+            "coding": "qwen2.5-coder:3b",
             "complex": "google/gemini-2.5-flash",
             "research": "google/gemini-2.5-flash",
             "security_research": "google/gemini-2.5-pro",
@@ -53,6 +56,9 @@ class EngineConfig(BaseModel):
     host: str = "http://127.0.0.1:11434"
     timeout_seconds: float = 120.0
     num_ctx: int = 16384
+    max_concurrent_local: int = 1
+    single_large_model_guard: bool = True
+    allow_cpu_fallback: bool = True
 
 
 class AgentConfig(BaseModel):
@@ -312,7 +318,7 @@ def generate_minimal_toml(
     """Generate a concise hardware-tailored jarvis.toml file."""
     info = hw if hw is not None else detect_hardware()
     chosen_engine = engine or recommend_engine(info)
-    chosen_model = recommend_model(info, chosen_engine) or "qwen3.5:2b"
+    chosen_model = recommend_model(info, chosen_engine) or "qwen2.5:3b"
     chosen_host = host or "http://127.0.0.1:11434"
     return (
         f"[intelligence]\n"
@@ -338,7 +344,7 @@ def generate_default_toml(
     """Generate a full jarvis.toml with hardware-recommended defaults."""
     info = hw if hw is not None else detect_hardware()
     chosen_engine = engine or recommend_engine(info)
-    chosen_model = recommend_model(info, chosen_engine) or "qwen3.5:2b"
+    chosen_model = recommend_model(info, chosen_engine) or "qwen2.5:3b"
     chosen_host = host or "http://127.0.0.1:11434"
     minimal = generate_minimal_toml(info, engine=chosen_engine, host=chosen_host)
     return (

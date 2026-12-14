@@ -95,6 +95,10 @@ export function Layout({ children }: { children: ReactNode }) {
   const effectiveMode =
     runtimeStatus?.status ?? (runtimeStatus?.offline_only ? "offline_only" : "online");
   const isOffline = effectiveMode !== "online";
+  const selectedMeta = modelsList.find((m) => m.id === selectedModel);
+  const activeProvider =
+    selectedMeta?.owned_by ??
+    (selectedModel.includes("/") ? selectedModel.split("/")[0] : "ollama");
 
   return (
     <div className="j-shell flex min-h-screen bg-[#020612] text-slate-100">
@@ -233,7 +237,11 @@ export function Layout({ children }: { children: ReactNode }) {
             <button
               type="button"
               onClick={() => void toggleOfflineOnly(!runtimeStatus?.offline_only)}
-              title="Toggle strict Offline-Only mode"
+              title={
+                runtimeStatus?.offline_only
+                  ? "Toggle strict Offline-Only mode — OFFLINE MODE active: local models & plugins only, zero cloud requests or telemetry."
+                  : "Toggle strict Offline-Only mode — ONLINE MODE active: local Ollama + permitted cloud APIs when online."
+              }
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition ${
                 runtimeStatus?.offline_only
                   ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
@@ -252,6 +260,9 @@ export function Layout({ children }: { children: ReactNode }) {
           <div className="flex items-center gap-2">
             <label className="hidden md:flex items-center gap-1.5 rounded-lg border border-cyan-500/25 bg-slate-900/80 px-2.5 py-1 text-xs">
               <Cpu className="h-3.5 w-3.5 text-cyan-400" />
+              <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] uppercase text-cyan-300">
+                {activeProvider}
+              </span>
               <select
                 aria-label="Global active model"
                 value={selectedModel}

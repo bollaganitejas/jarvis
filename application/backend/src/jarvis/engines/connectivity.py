@@ -60,6 +60,14 @@ class ConnectivityService:
             intel.offline_only = bool(data["offline_only"])
         if "auto_fallback_local" in data:
             intel.auto_fallback_local = bool(data["auto_fallback_local"])
+        if isinstance(data.get("cloud_consent"), dict):
+            consent = data["cloud_consent"]
+            if "history" in consent:
+                intel.cloud_consent_history = bool(consent["history"])
+            if "documents" in consent:
+                intel.cloud_consent_documents = bool(consent["documents"])
+            if "source_code" in consent:
+                intel.cloud_consent_source_code = bool(consent["source_code"])
         if "default_model" in data and str(data["default_model"]).strip():
             intel.default_model = str(data["default_model"]).strip()
         if "fallback_model" in data and str(data["fallback_model"]).strip():
@@ -80,6 +88,11 @@ class ConnectivityService:
             "auto_fallback_local": intel.auto_fallback_local,
             "default_model": intel.default_model,
             "fallback_model": intel.fallback_model,
+            "cloud_consent": {
+                "history": bool(intel.cloud_consent_history),
+                "documents": bool(intel.cloud_consent_documents),
+                "source_code": bool(intel.cloud_consent_source_code),
+            },
             "enabled_providers": dict(intel.enabled_providers),
             "task_routes": dict(intel.task_routes),
             "per_agent_models": dict(intel.per_agent_models),
@@ -161,17 +174,27 @@ class ConnectivityService:
         auto_fallback_local: bool | None = None,
         default_model: str | None = None,
         fallback_model: str | None = None,
+        cloud_consent: dict[str, bool] | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             intel = self._config.intelligence
             if offline_only is not None:
                 intel.offline_only = bool(offline_only)
+                if offline_only:
+                    self._cached_online = False
             if auto_fallback_local is not None:
                 intel.auto_fallback_local = bool(auto_fallback_local)
             if default_model is not None and default_model.strip():
                 intel.default_model = default_model.strip()
             if fallback_model is not None and fallback_model.strip():
                 intel.fallback_model = fallback_model.strip()
+            if cloud_consent is not None:
+                if "history" in cloud_consent:
+                    intel.cloud_consent_history = bool(cloud_consent["history"])
+                if "documents" in cloud_consent:
+                    intel.cloud_consent_documents = bool(cloud_consent["documents"])
+                if "source_code" in cloud_consent:
+                    intel.cloud_consent_source_code = bool(cloud_consent["source_code"])
             self._persist()
             snap = self.status_snapshot()
         if self._bus is not None:
@@ -215,6 +238,11 @@ class ConnectivityService:
             "auto_fallback_local": bool(intel.auto_fallback_local),
             "default_model": intel.default_model,
             "fallback_model": intel.fallback_model,
+            "cloud_consent": {
+                "history": bool(intel.cloud_consent_history),
+                "documents": bool(intel.cloud_consent_documents),
+                "source_code": bool(intel.cloud_consent_source_code),
+            },
             "enabled_providers": dict(intel.enabled_providers),
             "task_routes": dict(intel.task_routes),
             "per_agent_models": dict(intel.per_agent_models),
