@@ -1,0 +1,47 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Jarvis",
+  "version": "0.1.0",
+  "identifier": "org.openjarvis.desktop",
+  "build": {
+    "beforeDevCommand": "npm --prefix ../frontend run dev",
+    "devUrl": "http://127.0.0.1:5173",
+    "beforeBuildCommand": "npm --prefix ../frontend run build",
+    "frontendDist": "../frontend/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Jarvis Control Center",
+        "width": 1280,
+        "height": 840,
+        "resizable": true
+      },
+      {
+        "label": "spotlight",
+        "title": "Jarvis Quick Chat",
+        "url": "/?spotlight=1",
+        "width": 640,
+        "height": 420,
+        "visible": false,
+        "alwaysOnTop": true,
+        "decorations": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:8000 ws://127.0.0.1:8000; img-src 'self' data:"
+    }
+  },
+  "plugins": {
+    "globalShortcut": {
+      "shortcuts": ["CommandOrControl+Space"]
+    },
+    "updater": {
+      "active": true,
+      "endpoints": [
+        "https://github.com/open-jarvis/OpenJarvis/releases/latest/download/manifest.json"
+      ],
+      "pubkey": "REPLACE_WITH_BASE64_ED25519_PUBLIC_KEY"
+    }
+  }
+}

@@ -1,0 +1,31 @@
+# GPU-enabled Jarvis runtime image for CUDA inference / fine-tuning workloads
+FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    JARVIS_HOME=/data/jarvis \
+    JARVIS_HOST=0.0.0.0 \
+    JARVIS_PORT=8000
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3.11 python3.11-venv curl ca-certificates nodejs npm \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -LsSf https://astral.sh/uv/install.sh | sh
+
+ENV PATH="/root/.local/bin:${PATH}"
+
+WORKDIR /app
+COPY frontend/ ./frontend/
+RUN cd /app/frontend && (npm ci || npm install) && npm run build
+
+COPY backend/ ./backend/
+COPY components/ ./components/
+RUN mkdir -p /app/backend/src/jarvis/static \
+    && cp -r /app/frontend/dist/* /app/backend/src/jarvis/static/ \
+    && uv venv --python python3.11 /app/backend/.venv \
+    && uv pip install --python /app/backend/.venv/bin/python -e /app/backend \
+    && mkdir -p /data/jarvis
+
+EXPOSE 8000
+CMD ["/app/backend/.venv/bin/jarvis", "serve"]

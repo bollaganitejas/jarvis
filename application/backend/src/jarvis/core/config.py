@@ -1,0 +1,327 @@
+"""Hierarchical TOML + environment configuration management for Jarvis (F001, F043)."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from jarvis.core.hardware import detect_hardware, recommend_engine, recommend_model
+from jarvis.core.paths import get_components_dir, get_config_path, get_jarvis_home
+from jarvis.core.types import HardwareInfo
+
+
+class IntelligenceConfig(BaseModel):
+    default_model: str = "qwen3.5:2b"
+    preferred_engine: str = "ollama"
+    provider: str = "ollama"
+
+
+class EngineConfig(BaseModel):
+    default: str = "ollama"
+    host: str = "http://127.0.0.1:11434"
+    timeout_seconds: float = 120.0
+    num_ctx: int = 16384
+
+
+class AgentConfig(BaseModel):
+    default: str = "native_react"
+    max_turns: int = 12
+    temperature: float = 0.7
+    max_tokens: int = 2048
+    context_from_memory: bool = True
+
+
+class ToolsConfig(BaseModel):
+    enabled: bool = True
+    sandbox_mode: Literal["none", "subprocess", "docker"] = "none"
+    allowed_dirs: list[str] = Field(default_factory=list)
+    timeout_seconds: float = 30.0
+    disabled_tools: list[str] = Field(default_factory=list)
+
+
+class SecurityConfig(BaseModel):
+    profile: Literal["personal", "shared", "server"] = "personal"
+    guardrail_mode: Literal["warn", "redact", "block"] = "redact"
+    scan_input: bool = True
+    scan_output: bool = True
+    enable_ssrf_guard: bool = True
+    audit_enabled: bool = True
+    rate_limit_per_minute: int = 120
+    allow_shell_exec: bool = True
+
+
+SECURITY_PROFILE_DEFAULTS: dict[str, dict[str, Any]] = {
+    "personal": {
+        "guardrail_mode": "redact",
+        "allow_shell_exec": True,
+        "rate_limit_per_minute": 120,
+    },
+    "shared": {
+        "guardrail_mode": "redact",
+        "allow_shell_exec": False,
+        "rate_limit_per_minute": 60,
+    },
+    "server": {
+        "guardrail_mode": "block",
+        "allow_shell_exec": False,
+        "rate_limit_per_minute": 30,
+    },
+}
+
+
+class MemoryConfig(BaseModel):
+    backend: Literal["sqlite", "bm25", "dense", "hybrid", "knowledge_graph"] = "hybrid"
+    context_top_k: int = 5
+    context_min_score: float = 0.05
+    context_max_tokens: int = 1500
+    chunk_max_tokens: int = 512
+
+
+class MemoryFilesConfig(BaseModel):
+    persona_name: str = ""
+    soul_path: str = ""
+    memory_path: str = ""
+    user_path: str = ""
+    nudge_interval: int = 10
+
+
+class SystemPromptConfig(BaseModel):
+    include_current_time: bool = True
+    timezone: str = "UTC"
+    truncation_strategy: Literal["head", "head_tail"] = "head_tail"
+    soul_max_chars: int = 4000
+    memory_max_chars: int = 4000
+    user_max_chars: int = 2000
+    skill_desc_max_chars: int = 240
+
+
+class ServerAuthConfig(BaseModel):
+    api_key: str = ""
+
+
+class ServerConfig(BaseModel):
+    host: str = "127.0.0.1"
+    port: int = 8000
+    cors_origins: list[str] = Field(
+        default_factory=lambda: [
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:8000",
+            "http://127.0.0.1:8000",
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+        ]
+    )
+    auth: ServerAuthConfig = Field(default_factory=ServerAuthConfig)
+
+
+class DeepResearchConfig(BaseModel):
+    model: str = "qwen3.5:4b"
+    max_iterations: int = 8
+    embed_model: str = "nomic-embed-text"
+
+
+class DigestConfig(BaseModel):
+    enabled: bool = False
+    schedule: str = "0 7 * * *"
+    timezone: str = "UTC"
+    persona: str = "jarvis"
+    honorific: str = "there"
+    tts_backend: str = "local"
+    voice_id: str = "default"
+    voice_speed: float = 1.0
+    sections: list[str] = Field(default_factory=lambda: ["messages", "calendar", "health", "world"])
+
+
+class LearningConfig(BaseModel):
+    routing_policy: Literal["heuristic", "bandit", "trace_driven", "sft"] = "heuristic"
+    agent_policy: str = "trace_driven"
+    auto_optimize_skills: bool = False
+    min_traces_per_skill: int = 20
+    min_sft_pairs: int = 10
+    min_quality: float = 0.7
+    min_improvement: float = 0.02
+
+
+class AnalyticsConfig(BaseModel):
+    enabled: bool = False
+    host: str = ""
+    key: str = ""
+    leaderboard_enabled: bool = False
+
+
+class A2AConfig(BaseModel):
+    enabled: bool = False
+    agent_name: str = "Jarvis Local Assistant"
+    agent_url: str = "http://127.0.0.1:8010"
+
+
+class MCPServerSpec(BaseModel):
+    command: str = ""
+    args: list[str] = Field(default_factory=list)
+    url: str = ""
+    env: dict[str, str] = Field(default_factory=dict)
+    enabled: bool = True
+
+
+class MCPConfig(BaseModel):
+    servers: dict[str, MCPServerSpec] = Field(default_factory=dict)
+
+
+class TelemetryConfig(BaseModel):
+    enabled: bool = True
+    allow_energy_estimates: bool = False
+    monthly_budget_usd: float = 0.0
+
+
+class JarvisConfig(BaseModel):
+    intelligence: IntelligenceConfig = Field(default_factory=IntelligenceConfig)
+    engine: EngineConfig = Field(default_factory=EngineConfig)
+    agent: AgentConfig = Field(default_factory=AgentConfig)
+    tools: ToolsConfig = Field(default_factory=ToolsConfig)
+    security: SecurityConfig = Field(default_factory=SecurityConfig)
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
+    memory_files: MemoryFilesConfig = Field(default_factory=MemoryFilesConfig)
+    system_prompt: SystemPromptConfig = Field(default_factory=SystemPromptConfig)
+    server: ServerConfig = Field(default_factory=ServerConfig)
+    deep_research: DeepResearchConfig = Field(default_factory=DeepResearchConfig)
+    digest: DigestConfig = Field(default_factory=DigestConfig)
+    learning: LearningConfig = Field(default_factory=LearningConfig)
+    analytics: AnalyticsConfig = Field(default_factory=AnalyticsConfig)
+    a2a: A2AConfig = Field(default_factory=A2AConfig)
+    mcp: MCPConfig = Field(default_factory=MCPConfig)
+    telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
+    channels: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+    def model_post_init(self, __context: Any) -> None:
+        home = get_jarvis_home(create=False)
+        if not self.memory_files.soul_path:
+            self.memory_files.soul_path = str(home / "SOUL.md")
+        if not self.memory_files.memory_path:
+            self.memory_files.memory_path = str(home / "MEMORY.md")
+        if not self.memory_files.user_path:
+            self.memory_files.user_path = str(home / "USER.md")
+
+
+def _apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
+    if val := os.environ.get("OLLAMA_HOST", "").strip():
+        data.setdefault("engine", {})["host"] = val
+    if val := os.environ.get("JARVIS_DEFAULT_ENGINE", "").strip():
+        data.setdefault("engine", {})["default"] = val
+        data.setdefault("intelligence", {})["preferred_engine"] = val
+    if val := os.environ.get("JARVIS_DEFAULT_MODEL", "").strip():
+        data.setdefault("intelligence", {})["default_model"] = val
+    if val := os.environ.get("JARVIS_NUM_CTX", "").strip():
+        if val.isdigit():
+            data.setdefault("engine", {})["num_ctx"] = int(val)
+    if val := os.environ.get("JARVIS_HOST", "").strip():
+        data.setdefault("server", {})["host"] = val
+    if val := os.environ.get("JARVIS_PORT", "").strip():
+        if val.isdigit():
+            data.setdefault("server", {})["port"] = int(val)
+    if val := os.environ.get("JARVIS_API_KEY", "").strip():
+        data.setdefault("server", {}).setdefault("auth", {})["api_key"] = val
+    if val := os.environ.get("JARVIS_CORS_ORIGINS", "").strip():
+        origins = [o.strip() for o in val.split(",") if o.strip() and o.strip() != "*"]
+        if origins:
+            data.setdefault("server", {})["cors_origins"] = origins
+    return data
+
+
+def _apply_security_profile_defaults(data: dict[str, Any]) -> dict[str, Any]:
+    sec = data.get("security")
+    if isinstance(sec, dict) and sec.get("profile") in SECURITY_PROFILE_DEFAULTS:
+        profile_vals = SECURITY_PROFILE_DEFAULTS[sec["profile"]]
+        for key, value in profile_vals.items():
+            sec.setdefault(key, value)
+    return data
+
+
+@lru_cache(maxsize=1)
+def load_config(config_path: str | Path | None = None) -> JarvisConfig:
+    """Load, migrate, and cache JarvisConfig from TOML + environment overrides."""
+    path = Path(config_path).expanduser() if config_path else get_config_path()
+    raw: dict[str, Any] = {}
+    if path.is_file():
+        with open(path, "rb") as fh:
+            loaded = tomllib.load(fh)
+            if isinstance(loaded, dict):
+                raw = loaded
+    raw = _apply_security_profile_defaults(raw)
+    raw = _apply_env_overrides(raw)
+    return JarvisConfig.model_validate(raw)
+
+
+def clear_config_cache() -> None:
+    """Invalidate the cached configuration instance."""
+    load_config.cache_clear()
+
+
+def available_presets() -> dict[str, Path]:
+    """Return mapping of bundled preset name -> TOML path."""
+    presets_dir = get_components_dir() / "presets"
+    if not presets_dir.is_dir():
+        return {}
+    return {p.stem: p for p in sorted(presets_dir.glob("*.toml"))}
+
+
+def generate_minimal_toml(
+    hw: HardwareInfo | None = None,
+    *,
+    engine: str | None = None,
+    host: str | None = None,
+) -> str:
+    """Generate a concise hardware-tailored jarvis.toml file."""
+    info = hw if hw is not None else detect_hardware()
+    chosen_engine = engine or recommend_engine(info)
+    chosen_model = recommend_model(info, chosen_engine) or "qwen3.5:2b"
+    chosen_host = host or "http://127.0.0.1:11434"
+    return (
+        f"[intelligence]\n"
+        f'default_model = "{chosen_model}"\n'
+        f'preferred_engine = "{chosen_engine}"\n'
+        f'provider = "{chosen_engine}"\n\n'
+        f"[engine]\n"
+        f'default = "{chosen_engine}"\n'
+        f'host = "{chosen_host}"\n'
+        f"num_ctx = 16384\n\n"
+        f"[security]\n"
+        f'profile = "personal"\n'
+        f'guardrail_mode = "redact"\n'
+    )
+
+
+def generate_default_toml(
+    hw: HardwareInfo | None = None,
+    *,
+    engine: str | None = None,
+    host: str | None = None,
+) -> str:
+    """Generate a full jarvis.toml with hardware-recommended defaults."""
+    info = hw if hw is not None else detect_hardware()
+    chosen_engine = engine or recommend_engine(info)
+    chosen_model = recommend_model(info, chosen_engine) or "qwen3.5:2b"
+    chosen_host = host or "http://127.0.0.1:11434"
+    minimal = generate_minimal_toml(info, engine=chosen_engine, host=chosen_host)
+    return (
+        minimal
+        + "\n[agent]\n"
+        + 'default = "native_react"\n'
+        + "max_turns = 12\n"
+        + "context_from_memory = true\n\n"
+        + "[memory]\n"
+        + 'backend = "hybrid"\n'
+        + "context_top_k = 5\n\n"
+        + "[deep_research]\n"
+        + f'model = "{chosen_model}"\n'
+        + "max_iterations = 8\n\n"
+        + "[server]\n"
+        + 'host = "127.0.0.1"\n'
+        + "port = 8000\n"
+    )

@@ -1,0 +1,8 @@
+id = "morning-briefing"
+name = "Personalized Morning Briefing"
+description = "Synthesize today's calendar timeline, unread highlights, and local forecast."
+agent = "digest"
+default_prompt = "Prepare {user_name}'s morning briefing for {date} covering schedule, key messages, and weather."
+tools = ["knowledge_search", "datetime_info"]
+skills = ["daily_digest"]
+variables = ["user_name", "date"]

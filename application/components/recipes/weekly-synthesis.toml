@@ -1,0 +1,8 @@
+id = "weekly-synthesis"
+name = "Weekly Knowledge Synthesis"
+description = "Cluster recent notes and traces into key milestones and reusable user facts."
+agent = "orchestrator"
+default_prompt = "Synthesize documents ingested since {since_date} and extract durable project milestones."
+tools = ["knowledge_search", "memory_store", "graph_query"]
+skills = ["summarize", "memory_curator"]
+variables = ["since_date"]

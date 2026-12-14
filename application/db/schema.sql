@@ -1,0 +1,9 @@
+-- Jarvis Consolidated Database Architecture Reference
+-- Five isolated SQLite WAL files under $JARVIS_HOME:
+--   1. core.db          (sessions, checkpoints, managed agents, tasks, schedules, approvals, digests)
+--   2. knowledge.db     (knowledge_chunks, FTS5, embeddings, sync_state, attachments, user_facts, graph)
+--   3. observability.db (traces, trace_steps, traces_fts, 5-rail telemetry, mining_stats)
+--   4. audit.db         (0600 tamper-evident SHA-256 Merkle chain security_events)
+--   5. learning.db      (optimization_runs, trial_results, routing_feedback, learning_history)
+--
+-- Source-of-truth DDL strings live in `jarvis.db.{core_db,knowledge_db,observability_db,audit_db}`.

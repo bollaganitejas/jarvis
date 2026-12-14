@@ -1,0 +1,18 @@
+# Code-Assistant starter preset
+[intelligence]
+default_model = "qwen3.5:9b"
+preferred_engine = "ollama"
+
+[agent]
+default = "native_react"
+max_turns = 16
+temperature = 0.2
+
+[tools]
+enabled = true
+sandbox_mode = "subprocess"
+
+[security]
+profile = "personal"
+guardrail_mode = "redact"
+allow_shell_exec = true

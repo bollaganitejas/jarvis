@@ -1,0 +1,101 @@
+# Default Jarvis TOML Configuration Reference
+
+[intelligence]
+default_model = "qwen3.5:2b"
+preferred_engine = "ollama"
+provider = "ollama"
+
+[engine]
+default = "ollama"
+host = "http://127.0.0.1:11434"
+timeout_seconds = 120.0
+num_ctx = 16384
+
+[agent]
+default = "native_react"
+max_turns = 12
+temperature = 0.7
+max_tokens = 2048
+context_from_memory = true
+
+[tools]
+enabled = true
+sandbox_mode = "none" # none | subprocess | docker
+allowed_dirs = []
+timeout_seconds = 30.0
+
+[security]
+profile = "personal" # personal | shared | server
+guardrail_mode = "redact" # warn | redact | block
+scan_input = true
+scan_output = true
+enable_ssrf_guard = true
+audit_enabled = true
+
+[memory]
+backend = "hybrid" # sqlite | bm25 | dense | hybrid | knowledge_graph
+context_top_k = 5
+context_min_score = 0.1
+context_max_tokens = 1500
+
+[memory_files]
+persona_name = ""
+soul_path = "~/.jarvis/SOUL.md"
+memory_path = "~/.jarvis/MEMORY.md"
+user_path = "~/.jarvis/USER.md"
+
+[system_prompt]
+include_current_time = true
+timezone = "UTC"
+truncation_strategy = "head_tail"
+soul_max_chars = 4000
+memory_max_chars = 4000
+user_max_chars = 2000
+skill_desc_max_chars = 240
+
+[server]
+host = "127.0.0.1"
+port = 8000
+cors_origins = ["http://localhost:5173", "http://127.0.0.1:5173"]
+
+[server.auth]
+api_key = ""
+
+[deep_research]
+model = "qwen3.5:4b"
+max_iterations = 8
+embed_model = "nomic-embed-text"
+
+[digest]
+enabled = false
+schedule = "0 7 * * *"
+timezone = "UTC"
+persona = "jarvis"
+honorific = "there"
+tts_backend = "local"
+voice_id = "default"
+voice_speed = 1.0
+sections = ["messages", "calendar", "health", "world"]
+
+[learning]
+routing_policy = "heuristic" # heuristic | bandit | trace_driven | sft
+agent_policy = "trace_driven"
+auto_optimize_skills = false
+min_traces_per_skill = 20
+min_sft_pairs = 10
+min_quality = 0.7
+min_improvement = 0.02
+
+[analytics]
+enabled = false
+host = ""
+key = ""
+leaderboard_enabled = false
+
+[a2a]
+enabled = false
+agent_name = "Jarvis Local Assistant"
+agent_url = "http://127.0.0.1:8010"
+
+[mcp]
+servers = {}

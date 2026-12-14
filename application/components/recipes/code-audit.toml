@@ -1,0 +1,8 @@
+id = "code-audit"
+name = "Codebase Security & Quality Audit"
+description = "Scan target directory for secrets, large modules, and test coverage gaps."
+agent = "native_react"
+default_prompt = "Inspect {target_dir} for hardcoded secrets, missing validation, and edge cases. Produce a crisp checklist."
+tools = ["glob_files", "grep_search", "file_read"]
+skills = ["code_review"]
+variables = ["target_dir"]

@@ -1,0 +1,17 @@
+# Chat-Simple starter preset
+[intelligence]
+default_model = "qwen3.5:2b"
+preferred_engine = "ollama"
+
+[engine]
+default = "ollama"
+host = "http://127.0.0.1:11434"
+
+[agent]
+default = "simple"
+max_turns = 1
+context_from_memory = false
+
+[security]
+profile = "personal"
+guardrail_mode = "redact"

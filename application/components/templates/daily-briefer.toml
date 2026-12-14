@@ -1,0 +1,10 @@
+id = "daily-briefer"
+name = "Daily Briefer"
+description = "Proactive personal assistant summarizing messages, schedules, and priorities."
+agent_type = "digest"
+model = "qwen3.5:2b"
+max_turns = 6
+temperature = 0.5
+tools = ["knowledge_search", "datetime_info", "user_profile_manage"]
+skills = ["daily_digest", "memory_curator"]
+system_prompt = "Deliver concise, accurate briefings prioritizing upcoming deadlines."

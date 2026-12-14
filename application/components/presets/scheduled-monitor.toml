@@ -1,0 +1,13 @@
+# Scheduled-Monitor starter preset
+[intelligence]
+default_model = "qwen3.5:4b"
+preferred_engine = "ollama"
+
+[agent]
+default = "monitor_operative"
+max_turns = 10
+
+[security]
+profile = "shared"
+guardrail_mode = "redact"
+allow_shell_exec = false

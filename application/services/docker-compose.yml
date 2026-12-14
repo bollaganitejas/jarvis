@@ -1,0 +1,31 @@
+services:
+  jarvis:
+    build:
+      context: ..
+      dockerfile: services/Dockerfile
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      JARVIS_HOME: /data/jarvis
+      JARVIS_HOST: 0.0.0.0
+      JARVIS_PORT: 8000
+      # Required whenever binding non-loopback inside containers:
+      JARVIS_API_KEY: ${JARVIS_API_KEY:?Set JARVIS_API_KEY via `jarvis auth generate-key`}
+      OLLAMA_HOST: ${OLLAMA_HOST:-http://ollama:11434}
+    volumes:
+      - jarvis_data:/data/jarvis
+    depends_on:
+      - ollama
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+    restart: unless-stopped
+
+volumes:
+  jarvis_data:
+  ollama_models:

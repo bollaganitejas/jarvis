@@ -1,0 +1,37 @@
+# Python virtual environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node.js dependencies & build intermediates
+node_modules/
+application/frontend/dist/
+*.tsbuildinfo
+
+# Secrets, environment overrides & runtime data
+.env
+.env.*
+!.env.example
+credentials.json
+*.pid
+*.pid.json
+*.log
+logs/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# OS / IDE metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp

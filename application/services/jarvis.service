@@ -1,0 +1,25 @@
+[Unit]
+Description=Jarvis Local-First AI Assistant Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jarvis
+Group=jarvis
+WorkingDirectory=/opt/jarvis/application
+Environment="JARVIS_HOME=/var/lib/jarvis"
+EnvironmentFile=-/etc/jarvis/jarvis.env
+ExecStart=/opt/jarvis/application/backend/.venv/bin/jarvis serve --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5s
+
+# Service isolation hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/jarvis
+
+[Install]
+WantedBy=multi-user.target

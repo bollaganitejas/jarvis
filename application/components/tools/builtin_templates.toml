@@ -1,0 +1,126 @@
+# 10 Declarative Template Tools (F031) loaded cleanly by TemplateToolLoader
+
+[[tool]]
+name = "tmpl_wikipedia_summary"
+description = "Fetch a concise Wikipedia REST summary for a topic title."
+kind = "http"
+method = "GET"
+url = "https://en.wikipedia.org/api/rest_v1/page/summary/{topic}"
+[tool.parameters]
+type = "object"
+required = ["topic"]
+[tool.parameters.properties.topic]
+type = "string"
+description = "Wikipedia page title (spaces allowed)."
+
+[[tool]]
+name = "tmpl_arxiv_search"
+description = "Search arXiv preprints using a query string."
+kind = "http"
+method = "GET"
+url = "https://export.arxiv.org/api/query?search_query={query}&start=0&max_results=5"
+[tool.parameters]
+type = "object"
+required = ["query"]
+[tool.parameters.properties.query]
+type = "string"
+description = "arXiv search expression, e.g. all:transformer."
+
+[[tool]]
+name = "tmpl_hn_search"
+description = "Query Hacker News stories via the public Algolia API."
+kind = "http"
+method = "GET"
+url = "https://hn.algolia.com/api/v1/search?query={query}&tags=story&hitsPerPage=5"
+[tool.parameters]
+type = "object"
+required = ["query"]
+[tool.parameters.properties.query]
+type = "string"
+description = "Search topic."
+
+[[tool]]
+name = "tmpl_github_repo"
+description = "Fetch public GitHub repository metadata via GitHub REST API."
+kind = "http"
+method = "GET"
+url = "https://api.github.com/repos/{owner}/{repo}"
+[tool.parameters]
+type = "object"
+required = ["owner", "repo"]
+[tool.parameters.properties.owner]
+type = "string"
+[tool.parameters.properties.repo]
+type = "string"
+
+[[tool]]
+name = "tmpl_open_meteo"
+description = "Fetch current temperature and daily high/low forecast from Open-Meteo."
+kind = "http"
+method = "GET"
+url = "https://api.open-meteo.com/v1/forecast?latitude={latitude}&longitude={longitude}&current=temperature_2m&daily=temperature_2m_max,temperature_2m_min"
+[tool.parameters]
+type = "object"
+required = ["latitude", "longitude"]
+[tool.parameters.properties.latitude]
+type = "string"
+[tool.parameters.properties.longitude]
+type = "string"
+
+[[tool]]
+name = "tmpl_fx_rates"
+description = "Fetch latest foreign exchange rates relative to a base currency via Frankfurter."
+kind = "http"
+method = "GET"
+url = "https://api.frankfurter.app/latest?from={base}"
+[tool.parameters]
+type = "object"
+required = ["base"]
+[tool.parameters.properties.base]
+type = "string"
+description = "3-letter currency code such as USD or EUR."
+
+[[tool]]
+name = "tmpl_pypi_package"
+description = "Inspect Python package release metadata from PyPI JSON API."
+kind = "http"
+method = "GET"
+url = "https://pypi.org/pypi/{package}/json"
+[tool.parameters]
+type = "object"
+required = ["package"]
+[tool.parameters.properties.package]
+type = "string"
+
+[[tool]]
+name = "tmpl_npm_package"
+description = "Inspect JavaScript package metadata from the npm registry."
+kind = "http"
+method = "GET"
+url = "https://registry.npmjs.org/{package}/latest"
+[tool.parameters]
+type = "object"
+required = ["package"]
+[tool.parameters.properties.package]
+type = "string"
+
+[[tool]]
+name = "tmpl_crates_lookup"
+description = "Inspect Rust crate metadata from crates.io API."
+kind = "http"
+method = "GET"
+url = "https://crates.io/api/v1/crates/{crate}"
+[tool.parameters]
+type = "object"
+required = ["crate"]
+[tool.parameters.properties.crate]
+type = "string"
+
+[[tool]]
+name = "tmpl_python_env"
+description = "Inspect Python executable version cleanly inside sandboxed subprocess."
+kind = "cli"
+command = "python --version"
+[tool.parameters]
+type = "object"
+required = []

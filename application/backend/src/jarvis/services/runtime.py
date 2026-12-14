@@ -1,0 +1,214 @@
+"""Single composition root factory assembling the complete Jarvis `RuntimeContainer`."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from jarvis.agents import (
+    AgentExecutor,
+    AgentManager,
+    AgentScheduler,
+    ensure_builtin_agents,
+)
+from jarvis.channels import ChannelGateway, ChannelMessage, ensure_builtin_channels
+from jarvis.core.config import JarvisConfig, load_config
+from jarvis.core.container import RuntimeContainer
+from jarvis.core.registry import AgentRegistry
+from jarvis.db import DatabaseManager
+from jarvis.engines import InferencePipeline, ensure_builtin_engines, register_builtin_models
+from jarvis.evals import EvalRunner
+from jarvis.learning import (
+    LearningOrchestrator,
+    OptimizationEngine,
+    PersonalBenchmarkSynthesizer,
+    ensure_builtin_learning,
+)
+from jarvis.memory import (
+    HybridSearch,
+    IngestionPipeline,
+    KnowledgeGraphMemory,
+    LocalFactStore,
+    SQLiteFTSMemory,
+    SyncEngine,
+    UnifiedSessionStore,
+    ensure_builtin_connectors,
+)
+from jarvis.mining import MiningSidecarManager, ensure_builtin_miners
+from jarvis.observability import TelemetryStore, TraceStore
+from jarvis.prompts import SystemPromptBuilder
+from jarvis.sandbox import SandboxRunner
+from jarvis.scheduler import SchedulerStore, TaskScheduler
+from jarvis.security import (
+    ApprovalStore,
+    AuditLogger,
+    Capability,
+    CapabilityPolicy,
+    GuardrailsEngine,
+    RateLimiter,
+    RedactionMode,
+)
+from jarvis.services.analytics import AnalyticsService
+from jarvis.skills import SkillManager
+from jarvis.speech import ensure_builtin_speech
+from jarvis.tools import ToolExecutionContext, ToolExecutor, ensure_builtin_tools
+
+
+def build_runtime(
+    *,
+    config: JarvisConfig | None = None,
+    home: Path | None = None,
+    engines: dict[str, Any] | None = None,
+) -> RuntimeContainer:
+    """Wire databases, security, engines, memory, tools, agents, channels, learning, evals & schedulers."""
+    ensure_builtin_engines()
+    register_builtin_models()
+    ensure_builtin_connectors()
+    ensure_builtin_tools()
+    ensure_builtin_agents()
+    ensure_builtin_channels()
+    ensure_builtin_speech()
+    ensure_builtin_learning()
+    ensure_builtin_miners()
+
+    resolved_cfg = config if config is not None else load_config()
+    container = RuntimeContainer(config=resolved_cfg, home=home)
+
+    db_manager = DatabaseManager(container.home)
+    container.db_manager = db_manager
+    container.register_cleanup(db_manager.close)
+
+    # Security & Audit
+    container.audit_logger = AuditLogger(db_manager.audit, bus=container.bus)
+    container.guardrails = GuardrailsEngine(
+        mode=RedactionMode(resolved_cfg.security.guardrail_mode),
+        scan_input=resolved_cfg.security.scan_input,
+        scan_output=resolved_cfg.security.scan_output,
+        bus=container.bus,
+    )
+    allowed_caps = set(Capability)
+    if not resolved_cfg.security.allow_shell_exec:
+        allowed_caps.discard(Capability.SHELL_EXEC)
+    container.capability_policy = CapabilityPolicy(allowed_capabilities=allowed_caps, bus=container.bus)
+    container.rate_limiter = RateLimiter(
+        max_calls=resolved_cfg.security.rate_limit_per_minute, bus=container.bus
+    )
+    container.approval_store = ApprovalStore(db_manager.core, bus=container.bus)
+
+    # Observability
+    container.telemetry_store = TelemetryStore(db_manager.observability)
+    container.trace_store = TraceStore(db_manager.observability)
+
+    # Knowledge & Memory
+    container.memory_store = SQLiteFTSMemory(db_manager.knowledge, bus=container.bus)
+    container.fact_store = LocalFactStore(db_manager.knowledge)
+    container.knowledge_store = KnowledgeGraphMemory(db_manager.knowledge)
+    container.ingestion_pipeline = IngestionPipeline(
+        db_manager.knowledge, container.home / "attachments", bus=container.bus
+    )
+    container.sync_engine = SyncEngine(db_manager.knowledge, container.ingestion_pipeline, bus=container.bus)
+    container.hybrid_search = HybridSearch(db_manager.knowledge)
+    container.session_store = UnifiedSessionStore(db_manager.core)
+
+    # Skills & Tools & Prompts
+    container.skill_manager = SkillManager(user_dir=container.home / "skills")
+    container.skill_manager.load_all()
+    container.prompt_builder = SystemPromptBuilder(resolved_cfg)
+    sandbox_runner = SandboxRunner(mode=resolved_cfg.tools.sandbox_mode)
+    tool_ctx = ToolExecutionContext(
+        working_dir=Path.cwd(),
+        allowed_dirs=list(resolved_cfg.tools.allowed_dirs),
+        memory_store=container.memory_store,
+        fact_store=container.fact_store,
+        knowledge_graph=container.knowledge_store,
+        hybrid_search=container.hybrid_search,
+        skill_manager=container.skill_manager,
+        sandbox=sandbox_runner,
+        credentials=container.credentials,
+        hardware=container.hardware,
+    )
+    container.tool_executor = ToolExecutor(
+        config=resolved_cfg,
+        capability_policy=container.capability_policy,
+        rate_limiter=container.rate_limiter,
+        approval_store=container.approval_store,
+        bus=container.bus,
+        context=tool_ctx,
+    )
+
+    # Inference Pipeline
+    container.pipeline = InferencePipeline(
+        config=resolved_cfg,
+        bus=container.bus,
+        guardrails=container.guardrails,
+        telemetry=container.telemetry_store,
+        credentials=container.credentials,
+        engines=engines,
+    )
+
+    # Agent Factory shared across managed agents, schedulers, channels, chat & A2A
+    def _build_agent(agent_key: str) -> Any:
+        key = agent_key if AgentRegistry.contains(agent_key) else resolved_cfg.agent.default
+        if not AgentRegistry.contains(key):
+            key = "simple"
+        cls = AgentRegistry.get(key)
+        common = {
+            "pipeline": container.pipeline,
+            "prompt_builder": container.prompt_builder,
+            "tool_executor": container.tool_executor,
+            "memory_store": container.memory_store,
+            "trace_store": container.trace_store,
+            "bus": container.bus,
+        }
+        if key == "morning_digest":
+            return cls(
+                core_db=db_manager.core,
+                knowledge_db=db_manager.knowledge,
+                **common,
+            )
+        return cls(**common)
+
+    container.agent_factory = _build_agent
+
+    # Agents, Scheduler, Channels
+    container.agent_manager = AgentManager(db_manager.core, bus=container.bus)
+    container.agent_executor = AgentExecutor(
+        manager=container.agent_manager,
+        agent_factory=_build_agent,
+        bus=container.bus,
+    )
+    container.agent_scheduler = AgentScheduler(container.agent_manager, container.agent_executor)
+    container.task_scheduler = TaskScheduler(
+        SchedulerStore(db_manager.core),
+        executor_fn=lambda ag_name, prompt: _build_agent(ag_name).run(prompt).content,
+    )
+    tool_ctx.scheduler = container.task_scheduler
+
+    def _channel_reply(msg: ChannelMessage) -> str:
+        ag = _build_agent(resolved_cfg.agent.default)
+        return ag.run(msg.text).content
+
+    container.channel_gateway = ChannelGateway(
+        session_store=container.session_store,
+        reply_fn=_channel_reply,
+    )
+
+    # Learning, Eval, Mining, Digest, Analytics
+    container.learning_orchestrator = LearningOrchestrator(
+        obs_db=db_manager.observability,
+        learning_db=db_manager.learning,
+        skill_manager=container.skill_manager,
+        bus=container.bus,
+    )
+    container.optimizer_store = OptimizationEngine(db_manager.learning)
+    container.personal_synthesizer = PersonalBenchmarkSynthesizer(
+        db_manager.observability, db_manager.learning
+    )
+    container.eval_runner = EvalRunner(pipeline=container.pipeline)
+    container.mining_sidecar = MiningSidecarManager(
+        db_manager.observability, sidecar_path=container.home / "mining_sidecar.json"
+    )
+    container.digest_store = _build_agent("morning_digest")
+    container.analytics_service = AnalyticsService(home=container.home, config=resolved_cfg.analytics)
+
+    return container

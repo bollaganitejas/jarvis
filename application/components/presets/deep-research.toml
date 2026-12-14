@@ -1,0 +1,23 @@
+# Deep-Research starter preset
+[intelligence]
+default_model = "qwen3.5:4b"
+preferred_engine = "ollama"
+
+[engine]
+default = "ollama"
+host = "http://127.0.0.1:11434"
+num_ctx = 32768
+
+[agent]
+default = "deep_research"
+max_turns = 10
+context_from_memory = true
+
+[deep_research]
+model = "qwen3.5:4b"
+max_iterations = 8
+embed_model = "nomic-embed-text"
+
+[memory]
+backend = "hybrid"
+context_top_k = 8
