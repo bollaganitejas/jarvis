@@ -5,14 +5,20 @@ import { jarvisApi } from "../lib/api";
 import { useAppStore } from "../store";
 
 const QUICK_ROUTES = [
-  { label: "Open Chat Console", path: "/" },
+  { label: "Command Centre", path: "/" },
+  { label: "Conversations Archive", path: "/conversations" },
+  { label: "Tasks & Scheduler", path: "/tasks" },
+  { label: "Projects & Connectors", path: "/projects" },
+  { label: "Memory & Knowledge Graph", path: "/memory" },
+  { label: "Knowledge Base & Documents", path: "/knowledge" },
+  { label: "Plugin Marketplace", path: "/plugins" },
+  { label: "Skills Registry", path: "/skills" },
+  { label: "System Monitor & Telemetry", path: "/monitor" },
+  { label: "AI Models & Routing", path: "/models" },
+  { label: "Voice Settings", path: "/voice" },
+  { label: "General Settings", path: "/settings" },
   { label: "Deep Research Loop", path: "/research" },
-  { label: "Managed Agents & Launch Wizard", path: "/agents" },
-  { label: "Data Sources & Connector Wizard", path: "/sources" },
-  { label: "Memory, Facts & Knowledge Graph", path: "/memory" },
-  { label: "X-Ray Telemetry & Digest Dashboard", path: "/dashboard" },
-  { label: "Logs, Merkle Audit & Data Boundary Scan", path: "/logs" },
-  { label: "Settings, Keys & Privacy Analytics", path: "/settings" },
+  { label: "Audit & Security Logs", path: "/logs" },
 ];
 
 export function SpotlightModal() {

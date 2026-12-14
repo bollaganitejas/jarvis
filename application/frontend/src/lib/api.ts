@@ -6,12 +6,26 @@ import type {
   DigestItem,
   ManagedAgent,
   ModelItem,
+  NotificationItem,
+  NotificationSettings,
+  PluginItem,
+  ProviderInfo,
   ResearchEvent,
+  RuntimeStatus,
   SavingsSummary,
+  ScheduledTaskItem,
+  SecurityEngagement,
+  SecurityFinding,
+  SecurityProgram,
+  SecurityReportItem,
+  SessionDetail,
+  SessionSummary,
+  SkillItem,
   SystemInfo,
   TelemetryStats,
   TelemetrySummary,
   ToolItem,
+  VoiceStatus,
 } from "./types";
 import { getClientTimezone } from "./utils";
 
@@ -70,7 +84,172 @@ export const jarvisApi = {
   health: () => requestJson<{ status: string; version: string }>("/health"),
   info: () => requestJson<SystemInfo>("/v1/info"),
   models: () => requestJson<{ data: ModelItem[] }>("/v1/models"),
+  pullModel: (model: string, engine = "ollama") =>
+    requestJson<Record<string, unknown>>("/v1/models/pull", {
+      method: "POST",
+      body: JSON.stringify({ model, engine }),
+    }),
+  deleteModel: (model: string, engine = "ollama") =>
+    requestJson<Record<string, unknown>>(`/v1/models/${encodeURIComponent(model)}?engine=${encodeURIComponent(engine)}`, {
+      method: "DELETE",
+    }),
   savings: () => requestJson<SavingsSummary>("/v1/savings"),
+
+  // Runtime mode, routing & providers
+  runtimeStatus: (refresh = false) =>
+    requestJson<RuntimeStatus>(`/v1/runtime/status?refresh=${refresh ? "true" : "false"}`),
+  setRuntimeMode: (body: { offline_only?: boolean; auto_fallback_local?: boolean; fallback_model?: string }) =>
+    requestJson<RuntimeStatus>("/v1/runtime/mode", { method: "POST", body: JSON.stringify(body) }),
+  updateRouter: (body: { task_routes?: Record<string, string>; per_agent_models?: Record<string, string> }) =>
+    requestJson<RuntimeStatus>("/v1/runtime/router", { method: "POST", body: JSON.stringify(body) }),
+  previewRoute: (body: {
+    prompt: string;
+    model?: string;
+    agent?: string;
+    task_type?: string;
+    model_override?: boolean;
+  }) =>
+    requestJson<{
+      engine: string;
+      model: string;
+      provider: string;
+      reason: string;
+      fallback_used: boolean;
+      blocked: boolean;
+    }>("/v1/runtime/route-preview", { method: "POST", body: JSON.stringify(body) }),
+
+  providers: () =>
+    requestJson<{
+      providers: ProviderInfo[];
+      runtime_status: RuntimeStatus;
+      usage_summary: Record<string, unknown>;
+    }>("/v1/providers"),
+  toggleProvider: (id: string, enabled: boolean) =>
+    requestJson<{ provider_id: string; enabled: boolean }>(`/v1/providers/${id}/toggle`, {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
+  setProviderCredentials: (id: string, apiKey: string) =>
+    requestJson<{ provider_id: string; configured: boolean }>(`/v1/providers/${id}/credentials`, {
+      method: "POST",
+      body: JSON.stringify({ api_key: apiKey }),
+    }),
+  testProvider: (id: string) =>
+    requestJson<{
+      ok: boolean;
+      provider_id: string;
+      blocked_offline: boolean;
+      models: string[];
+      message: string;
+    }>(`/v1/providers/${id}/test`, { method: "POST" }),
+  discoverProvider: (id: string) =>
+    requestJson<{ provider_id: string; models: Array<Record<string, unknown>>; count: number }>(
+      `/v1/providers/${id}/discover`,
+      { method: "POST" }
+    ),
+
+  // Plugins Marketplace & execution
+  plugins: (offlineOnly?: boolean) =>
+    requestJson<{ plugins: PluginItem[]; count: number }>(
+      offlineOnly === undefined ? "/v1/plugins" : `/v1/plugins?offline_only=${offlineOnly ? "true" : "false"}`
+    ),
+  installPlugin: (manifest: Record<string, unknown>, enabled = true) =>
+    requestJson<PluginItem>("/v1/plugins/install", {
+      method: "POST",
+      body: JSON.stringify({ manifest, enabled }),
+    }),
+  uninstallPlugin: (id: string) =>
+    requestJson<{ deleted: boolean }>(`/v1/plugins/${id}`, { method: "DELETE" }),
+  enablePlugin: (id: string) => requestJson<PluginItem>(`/v1/plugins/${id}/enable`, { method: "POST" }),
+  disablePlugin: (id: string) => requestJson<PluginItem>(`/v1/plugins/${id}/disable`, { method: "POST" }),
+  configurePlugin: (id: string, config: Record<string, unknown>) =>
+    requestJson<PluginItem>(`/v1/plugins/${id}/config`, {
+      method: "POST",
+      body: JSON.stringify({ config }),
+    }),
+  executePlugin: (id: string, argumentsObj: Record<string, unknown>, approvedId?: string) =>
+    requestJson<{
+      plugin_id?: string;
+      ok: boolean;
+      result?: Record<string, unknown>;
+      approval_required?: boolean;
+      approval_id?: string;
+      detail?: string;
+    }>(`/v1/plugins/${id}/execute`, {
+      method: "POST",
+      body: JSON.stringify({ arguments: argumentsObj, approved_id: approvedId }),
+    }),
+
+  // Offline voice control
+  voiceStatus: () => requestJson<VoiceStatus>("/v1/voice/status"),
+  voiceWake: (phrase = "hey jarvis") =>
+    requestJson<{ detected: boolean; phrase: string; state: string }>("/v1/voice/wake", {
+      method: "POST",
+      body: JSON.stringify({ phrase }),
+    }),
+  voiceInterrupt: () => requestJson<{ interrupted: boolean; state: string }>("/v1/voice/interrupt", { method: "POST" }),
+  async voiceAudio(
+    blob: Blob,
+    requireWake = false,
+    speak = true
+  ): Promise<{
+    ok: boolean;
+    ignored: boolean;
+    transcript?: string;
+    intent: string;
+    sensitive: boolean;
+    requires_confirmation: boolean;
+    response: string;
+    ui_action?: { type: string; route?: string };
+    data?: Record<string, unknown>;
+    audio?: { audio_base64?: string; backend?: string };
+  }> {
+    const form = new FormData();
+    form.append("file", blob, "voice.wav");
+    return requestJson(`/v1/voice/audio?require_wake=${requireWake ? "true" : "false"}&speak=${speak ? "true" : "false"}`, {
+      method: "POST",
+      body: form,
+    });
+  },
+  voiceCommand: (transcript: string, requireWake = false, speak = true) =>
+    requestJson<{
+      ok: boolean;
+      ignored: boolean;
+      intent: string;
+      sensitive: boolean;
+      requires_confirmation: boolean;
+      response: string;
+      ui_action?: { type: string; route?: string };
+      data?: Record<string, unknown>;
+      audio?: { audio_base64?: string; backend?: string };
+    }>("/v1/voice/command", {
+      method: "POST",
+      body: JSON.stringify({ transcript, require_wake: requireWake, speak }),
+    }),
+  updateVoiceSettings: (body: Record<string, unknown>) =>
+    requestJson<VoiceStatus>("/v1/voice/settings", { method: "POST", body: JSON.stringify(body) }),
+
+  // Notifications
+  notifications: (unreadOnly = false, limit = 50) =>
+    requestJson<{ notifications: NotificationItem[]; unread_count: number }>(
+      `/v1/notifications?unread_only=${unreadOnly ? "true" : "false"}&limit=${limit}`
+    ),
+  markNotificationRead: (id: string) =>
+    requestJson<{ id: string; read: boolean; unread_count: number }>(`/v1/notifications/${id}/read`, {
+      method: "POST",
+    }),
+  markAllNotificationsRead: () =>
+    requestJson<{ marked_read: number; unread_count: number }>("/v1/notifications/read-all", {
+      method: "POST",
+    }),
+  notificationSettings: () => requestJson<NotificationSettings>("/v1/notifications/settings"),
+  updateNotificationSettings: (body: Partial<NotificationSettings>) =>
+    requestJson<NotificationSettings>("/v1/notifications/settings", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  sendTestNotification: (body: { event_type?: string; title: string; message: string; confidential?: boolean }) =>
+    requestJson<NotificationItem>("/v1/notifications/test", { method: "POST", body: JSON.stringify(body) }),
 
   async streamChat(
     body: {
@@ -81,6 +260,8 @@ export const jarvisApi = {
       session_id?: string;
       temperature?: number;
       max_tokens?: number;
+      task_type?: string;
+      model_override?: boolean;
     },
     handlers: {
       onToken: (delta: string) => void;
@@ -103,17 +284,19 @@ export const jarvisApi = {
         body: JSON.stringify({ ...body, stream: true }),
         signal,
       },
-      (chunk) => {
-        if (chunk.error?.message) {
-          handlers.onError?.(chunk.error.message);
+      (frame) => {
+        if (frame.error?.message) {
+          handlers.onError?.(frame.error.message);
           return;
         }
-        const delta = chunk.choices?.[0]?.delta;
+        const delta = frame.choices?.[0]?.delta;
         if (delta?.content) handlers.onToken(delta.content);
-        if (delta?.tool_calls?.length) {
-          delta.tool_calls.forEach((tc) => handlers.onToolCall?.(tc));
+        if (delta?.tool_calls && handlers.onToolCall) {
+          for (const tc of delta.tool_calls) handlers.onToolCall(tc);
         }
-        if (chunk.telemetry) handlers.onTelemetry?.(chunk.telemetry);
+        if (frame.telemetry && handlers.onTelemetry) {
+          handlers.onTelemetry(frame.telemetry);
+        }
       }
     );
   },
@@ -126,61 +309,104 @@ export const jarvisApi = {
     const headers = buildHeaders({ "Content-Type": "application/json" });
     await consumeSSE<ResearchEvent>(
       apiUrl("/api/research"),
-      { method: "POST", headers, body: JSON.stringify(body), signal },
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal,
+      },
       onEvent
     );
   },
 
-  connectorsCatalog: () => requestJson<{ connectors: ConnectorItem[] }>("/v1/connectors/catalog"),
-  connectConnector: (id: string, body: { config?: Record<string, unknown>; tokens?: Record<string, unknown> }) =>
+  connectors: () => requestJson<{ connectors: ConnectorItem[] }>("/v1/connectors"),
+  connectorsCatalog: () => requestJson<{ connectors: ConnectorItem[] }>("/v1/connectors"),
+  connectConnector: (id: string, body: Record<string, unknown>) =>
     requestJson<{ connector_id: string; configured: boolean }>(`/v1/connectors/${id}/connect`, {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  syncConnector: (id: string, config?: Record<string, unknown>) =>
+  syncConnector: (id: string, config?: Record<string, string>) =>
     requestJson<Record<string, unknown>>(`/v1/connectors/${id}/sync`, {
       method: "POST",
       body: JSON.stringify({ config: config ?? {} }),
     }),
-  async uploadFile(file: File): Promise<Record<string, unknown>> {
-    const form = new FormData();
-    form.append("file", file);
-    return requestJson<Record<string, unknown>>("/v1/connectors/upload/ingest", {
-      method: "POST",
-      body: form,
-    });
-  },
   uploadedFiles: () => requestJson<{ files: Array<Record<string, unknown>> }>("/v1/connectors/upload/files"),
   pasteNote: (title: string, content: string) =>
     requestJson<Record<string, unknown>>("/v1/connectors/paste", {
       method: "POST",
       body: JSON.stringify({ title, content }),
     }),
+  ingestPaste: (title: string, content: string) =>
+    requestJson<Record<string, unknown>>("/v1/connectors/paste", {
+      method: "POST",
+      body: JSON.stringify({ title, content }),
+    }),
+  async uploadFile(file: File): Promise<Record<string, unknown>> {
+    const form = new FormData();
+    form.append("file", file);
+    return requestJson<Record<string, unknown>>("/v1/connectors/upload/ingest", { method: "POST", body: form });
+  },
 
   toolsCatalog: () => requestJson<{ tools: ToolItem[] }>("/v1/tools/catalog"),
   managedAgents: () => requestJson<{ agents: ManagedAgent[] }>("/v1/managed-agents"),
-  createManagedAgent: (body: Record<string, unknown>) =>
+  createManagedAgent: (body: {
+    name: string;
+    agent_type: string;
+    schedule_type: string;
+    schedule_value?: string;
+    tools: string[];
+    model?: string;
+  }) =>
     requestJson<ManagedAgent>("/v1/managed-agents", { method: "POST", body: JSON.stringify(body) }),
+  pauseAgent: (id: string) => requestJson<ManagedAgent>(`/v1/managed-agents/${id}/pause`, { method: "POST" }),
+  resumeAgent: (id: string) => requestJson<ManagedAgent>(`/v1/managed-agents/${id}/resume`, { method: "POST" }),
   agentAction: (id: string, action: "pause" | "resume" | "recover" | "run") =>
     requestJson<Record<string, unknown>>(`/v1/managed-agents/${id}/${action}`, { method: "POST" }),
-  agentState: (id: string) =>
-    requestJson<{ agent: ManagedAgent; checkpoints: Array<Record<string, unknown>> }>(`/v1/managed-agents/${id}/state`),
-  agentTasks: (id: string) => requestJson<{ tasks: Array<Record<string, unknown>> }>(`/v1/managed-agents/${id}/tasks`),
-  createAgentTask: (id: string, title: string, description: string) =>
-    requestJson<Record<string, unknown>>(`/v1/managed-agents/${id}/tasks`, {
+  runAgentNow: (id: string, prompt: string) =>
+    requestJson<Record<string, unknown>>(`/v1/managed-agents/${id}/run`, {
       method: "POST",
-      body: JSON.stringify({ title, description }),
+      body: JSON.stringify({ prompt }),
+    }),
+  agentState: (id: string) =>
+    requestJson<{ agent: ManagedAgent; checkpoints: Array<Record<string, unknown>> }>(
+      `/v1/managed-agents/${id}/state`
+    ),
+  agentTasks: (id: string) =>
+    requestJson<{ tasks: Array<Record<string, unknown>> }>(`/v1/managed-agents/${id}/tasks`),
+
+  sessions: (activeOnly = false, limit = 50) =>
+    requestJson<{ sessions: SessionSummary[] }>(
+      `/v1/sessions?active_only=${activeOnly ? "true" : "false"}&limit=${limit}`
+    ),
+  createSession: (userId = "local_user", displayName = "Command Session") =>
+    requestJson<{ session_id: string; user_id: string; created_at: number }>("/v1/sessions", {
+      method: "POST",
+      body: JSON.stringify({ user_id: userId, channel: "web", display_name: displayName }),
+    }),
+  getSession: (id: string) => requestJson<SessionDetail>(`/v1/sessions/${id}`),
+
+  skills: () => requestJson<{ skills: SkillItem[] }>("/v1/skills"),
+  importSkill: (body: { url?: string; manifest?: Record<string, unknown> }) =>
+    requestJson<{ imported: string; description: string }>("/v1/skills/import", {
+      method: "POST",
+      body: JSON.stringify(body),
     }),
   agentMessages: (id: string) =>
     requestJson<{ messages: Array<Record<string, unknown>> }>(`/v1/managed-agents/${id}/messages`),
-  sendAgentMessage: (id: string, content: string) =>
+  sendAgentMessage: (id: string, message: string) =>
     requestJson<Record<string, unknown>>(`/v1/managed-agents/${id}/messages`, {
       method: "POST",
-      body: JSON.stringify({ content, stream: false }),
+      body: JSON.stringify({ message }),
     }),
 
+  scheduledTasks: () => requestJson<{ tasks: ScheduledTaskItem[] }>("/v1/scheduler/tasks"),
+  createScheduledTask: (body: { name: string; prompt: string; schedule?: string; agent?: string; tools?: string[] }) =>
+    requestJson<ScheduledTaskItem>("/v1/scheduler/tasks", { method: "POST", body: JSON.stringify(body) }),
+  runDueTasks: () => requestJson<{ task_runs: unknown[]; agent_runs: unknown[] }>("/v1/scheduler/run-due", { method: "POST" }),
+
   telemetrySummary: () => requestJson<TelemetrySummary>("/v1/telemetry/summary"),
-  telemetryRecent: (limit = 25) =>
+  telemetryRecent: (limit = 40) =>
     requestJson<{ records: Array<Record<string, unknown>> }>(`/v1/telemetry/recent?limit=${limit}`),
   traces: (q = "") =>
     requestJson<{ traces: Array<Record<string, unknown>> }>(
@@ -263,10 +489,10 @@ export const jarvisApi = {
       body: JSON.stringify({ keys }),
     }),
 
-  async transcribeAudio(blob: Blob): Promise<{ text: string; provider: string }> {
+  async transcribeAudio(blob: Blob): Promise<{ text: string; backend?: string }> {
     const form = new FormData();
     form.append("file", blob, "recording.wav");
-    return requestJson<{ text: string; provider: string }>("/v1/speech/stt", { method: "POST", body: form });
+    return requestJson<{ text: string; backend?: string }>("/v1/speech/stt", { method: "POST", body: form });
   },
   async synthesizeSpeech(text: string, backend = "local"): Promise<Blob> {
     const headers = buildHeaders({ "Content-Type": "application/json" });
@@ -278,4 +504,94 @@ export const jarvisApi = {
     if (!resp.ok) throw new Error(await resp.text());
     return await resp.blob();
   },
+
+  // Jarvis Security Research Platform (isolated under /v1/security/research/*)
+  securityOverview: () =>
+    requestJson<{
+      summary: {
+        programs: number;
+        engagements: number;
+        findings: number;
+        reports: number;
+        by_severity: Record<string, number>;
+      };
+      domains: string[];
+    }>("/v1/security/research/overview"),
+  securityPrograms: () => requestJson<{ programs: SecurityProgram[] }>("/v1/security/research/programs"),
+  createSecurityProgram: (body: {
+    name: string;
+    program_type: string;
+    authorized_by: string;
+    domains: string[];
+    cidr_ranges?: string[];
+    repo_paths?: string[];
+    excluded_targets?: string[];
+    notes?: string;
+  }) =>
+    requestJson<SecurityProgram>("/v1/security/research/programs", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  checkSecurityScope: (body: { program_id: string; target: string; domain: string }) =>
+    requestJson<{ allowed: boolean; target: string; matched_rule: string; reason: string }>(
+      "/v1/security/research/scope-check",
+      { method: "POST", body: JSON.stringify(body) }
+    ),
+  securityEngagements: (programId?: string) =>
+    requestJson<{ engagements: SecurityEngagement[] }>(
+      programId ? `/v1/security/research/engagements?program_id=${encodeURIComponent(programId)}` : "/v1/security/research/engagements"
+    ),
+  startSecurityEngagement: (body: {
+    program_id: string;
+    domain: string;
+    target: string;
+    title?: string;
+    approved_id?: string;
+  }) =>
+    requestJson<
+      SecurityEngagement & { approval_required?: boolean; approval_id?: string; detail?: string }
+    >("/v1/security/research/engagements", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  securityFindings: () => requestJson<{ findings: SecurityFinding[] }>("/v1/security/research/findings"),
+  createSecurityFinding: (body: {
+    engagement_id: string;
+    severity: string;
+    title: string;
+    description: string;
+    evidence?: string;
+    remediation?: string;
+  }) =>
+    requestJson<SecurityFinding>("/v1/security/research/findings", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  triageSecurityFinding: (findingId: string, status: string) =>
+    requestJson<SecurityFinding>(`/v1/security/research/findings/${findingId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    }),
+  securityReports: () => requestJson<{ reports: SecurityReportItem[] }>("/v1/security/research/reports"),
+  generateSecurityReport: (engagementId: string, title?: string) =>
+    requestJson<SecurityReportItem>("/v1/security/research/reports", {
+      method: "POST",
+      body: JSON.stringify({ engagement_id: engagementId, title: title ?? "" }),
+    }),
+  analyzeSecurityDomain: (body: {
+    program_id: string;
+    domain: string;
+    target: string;
+    artifact?: string;
+    use_llm?: boolean;
+    approved_id?: string;
+  }) =>
+    requestJson<{
+      approval_required?: boolean;
+      approval_id?: string;
+      engagement?: SecurityEngagement;
+      findings?: SecurityFinding[];
+      finding_count?: number;
+      ai_notes?: string;
+    }>("/v1/security/research/analyze", { method: "POST", body: JSON.stringify(body) }),
 };

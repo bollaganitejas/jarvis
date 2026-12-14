@@ -434,3 +434,64 @@ def register_ops_commands(cli: click.Group) -> None:
                 sys.stdout.flush()
         finally:
             rt.close()
+
+    # Local-First Mode & Model Routing ---------------------------------------
+    @cli.group("mode")
+    def grp_mode() -> None:
+        """Inspect or switch local-first offline mode and inspect model routing."""
+
+    @grp_mode.command("status")
+    @click.option("--refresh", is_flag=True, help="Probe live internet reachability.")
+    def cmd_mode_status(refresh: bool) -> None:
+        rt = build_runtime()
+        try:
+            click.echo(json.dumps(rt.connectivity.status_snapshot(force_probe=refresh), indent=2))
+        finally:
+            rt.close()
+
+    @grp_mode.command("offline")
+    def cmd_mode_offline() -> None:
+        """Switch Jarvis into strict offline-only mode (zero cloud requests)."""
+        rt = build_runtime()
+        try:
+            click.echo(json.dumps(rt.connectivity.set_offline_only(True), indent=2))
+        finally:
+            rt.close()
+
+    @grp_mode.command("online")
+    def cmd_mode_online() -> None:
+        """Allow online cloud routing when enabled providers have credentials."""
+        rt = build_runtime()
+        try:
+            click.echo(json.dumps(rt.connectivity.set_offline_only(False), indent=2))
+        finally:
+            rt.close()
+
+    @grp_mode.command("route-preview")
+    @click.argument("prompt", default="")
+    @click.option("--model", default=None)
+    @click.option("--engine", default=None)
+    @click.option("--agent", default="simple")
+    @click.option("--task-type", default=None)
+    @click.option("--override", is_flag=True, help="Force the explicitly provided model.")
+    def cmd_mode_route_preview(
+        prompt: str,
+        model: str | None,
+        engine: str | None,
+        agent: str,
+        task_type: str | None,
+        override: bool,
+    ) -> None:
+        rt = build_runtime()
+        try:
+            res = rt.pipeline.preview_route(
+                query=prompt,
+                model=model,
+                engine=engine,
+                agent=agent,
+                task_type=task_type,
+                model_override=override,
+            )
+            click.echo(json.dumps(res, indent=2))
+        finally:
+            rt.close()

@@ -10,10 +10,10 @@ from jarvis.core.config import JarvisConfig
 from jarvis.core.credentials import CredentialStore
 from jarvis.core.events import EventBus, EventType
 from jarvis.core.types import Message, StreamChunk, TelemetryRecord
-from jarvis.engines.base import InferenceEngine
+from jarvis.engines.base import EngineConnectionError, InferenceEngine, MissingCredentialError
 from jarvis.engines.catalog import get_engine_instance
 from jarvis.engines.cloud import resolve_cloud_provider
-from jarvis.engines.routing import MultiEngine
+from jarvis.engines.routing import MultiEngine, OfflineModeError, analyze_query_complexity
 from jarvis.observability.telemetry import (
     TelemetryStore,
     compute_cost_usd,
@@ -39,6 +39,7 @@ class InferencePipeline:
         telemetry: TelemetryStore | None = None,
         credentials: CredentialStore | None = None,
         engines: dict[str, InferenceEngine] | None = None,
+        connectivity: Any = None,
     ) -> None:
         self._config = config
         self._bus = bus
@@ -49,31 +50,15 @@ class InferencePipeline:
         self._telemetry = telemetry
         self._credentials = credentials or CredentialStore()
         self._engines: dict[str, InferenceEngine] = dict(engines or {})
+        self._connectivity = connectivity
 
     def register_engine(self, key: str, engine: InferenceEngine) -> None:
         """Register or replace an active engine instance."""
         self._engines[key] = engine
 
-    def resolve_engine(
-        self,
-        *,
-        engine_key: str | None = None,
-        model: str | None = None,
-    ) -> tuple[InferenceEngine, str]:
-        target_model = model or self._config.intelligence.default_model
-        key = engine_key or self._config.engine.default
-
-        if not engine_key and "/" in target_model:
-            prov, _ = resolve_cloud_provider(target_model)
-            if prov in {"openai", "anthropic", "google", "openrouter", "deepseek", "minimax", "nim"}:
-                key = "cloud"
-
+    def _get_or_create_engine(self, key: str) -> InferenceEngine:
         if key in self._engines:
-            eng = self._engines[key]
-            if isinstance(eng, MultiEngine):
-                return eng.route([], model=target_model)
-            return eng, target_model
-
+            return self._engines[key]
         if key == "cloud":
             eng = get_engine_instance("cloud", credentials=self._credentials)
         elif key == "ollama":
@@ -86,7 +71,161 @@ class InferencePipeline:
         else:
             eng = get_engine_instance(key)
         self._engines[key] = eng
-        return eng, target_model
+        return eng
+
+    def _select_model_for_task(
+        self,
+        messages: Sequence[Message],
+        *,
+        model: str | None = None,
+        agent: str = "simple",
+        task_type: str | None = None,
+        model_override: bool = False,
+    ) -> tuple[str, str]:
+        intel = self._config.intelligence
+        if model and (model_override or model != intel.default_model):
+            return model, "explicit_model"
+        if agent and agent in intel.per_agent_models:
+            return intel.per_agent_models[agent], f"agent_route:{agent}"
+        if task_type and task_type in intel.task_routes:
+            return intel.task_routes[task_type], f"task_route:{task_type}"
+        if self._config.learning.routing_policy == "task" and messages:
+            last_user = next((m.content for m in reversed(messages) if m.role.value == "user"), "")
+            ctx = analyze_query_complexity(last_user, history_len=len(messages))
+            route_key = (
+                ctx.query_class
+                if ctx.query_class in intel.task_routes
+                else (
+                    "complex"
+                    if ctx.query_class == "analysis" and "complex" in intel.task_routes
+                    else ctx.complexity_tier
+                )
+            )
+            if route_key in intel.task_routes:
+                return intel.task_routes[route_key], f"auto_task:{route_key}"
+        return (model or intel.default_model), "default"
+
+    def preview_route(
+        self,
+        *,
+        query: str = "",
+        model: str | None = None,
+        engine: str | None = None,
+        agent: str = "simple",
+        task_type: str | None = None,
+        model_override: bool = False,
+    ) -> dict[str, Any]:
+        """Compute exact engine, model, fallback & reason cleanly without running inference."""
+        from jarvis.core.types import Role
+
+        msgs = [Message(role=Role.USER, content=query)] if query else []
+        chosen_model, reason = self._select_model_for_task(
+            msgs, model=model, agent=agent, task_type=task_type, model_override=model_override
+        )
+        intel = self._config.intelligence
+        key = engine or self._config.engine.default
+        cloud_provider = ""
+        if key == "cloud" or ("/" in chosen_model and engine in {None, "cloud"}):
+            prov, _ = resolve_cloud_provider(chosen_model)
+            if prov in {"openai", "anthropic", "google", "openrouter", "deepseek", "minimax", "nim"}:
+                key = "cloud"
+                cloud_provider = prov
+
+        fallback_used = False
+        fallback_reason = ""
+        if key == "cloud":
+            if self._connectivity is not None:
+                allowed, deny_reason = self._connectivity.is_cloud_allowed(cloud_provider or "openai")
+            elif intel.offline_only:
+                allowed, deny_reason = False, "offline_only"
+            elif cloud_provider and not intel.enabled_providers.get(cloud_provider, True):
+                allowed, deny_reason = False, f"provider_disabled:{cloud_provider}"
+            else:
+                allowed, deny_reason = True, "ok"
+
+            if not allowed:
+                fallback_used = True
+                fallback_reason = deny_reason
+                if intel.auto_fallback_local:
+                    key = "ollama"
+                    chosen_model = intel.fallback_model
+                    reason = f"fallback:{deny_reason}"
+                else:
+                    return {
+                        "engine": "blocked",
+                        "model": chosen_model,
+                        "reason": deny_reason,
+                        "fallback_used": False,
+                        "blocked": True,
+                    }
+
+        return {
+            "engine": key,
+            "model": chosen_model,
+            "provider": cloud_provider or key,
+            "reason": reason,
+            "fallback_used": fallback_used,
+            "fallback_reason": fallback_reason,
+            "blocked": False,
+        }
+
+    def resolve_engine(
+        self,
+        *,
+        engine_key: str | None = None,
+        model: str | None = None,
+        messages: Sequence[Message] = (),
+        agent: str = "simple",
+        task_type: str | None = None,
+        model_override: bool = False,
+    ) -> tuple[InferenceEngine, str]:
+        target_model, _ = self._select_model_for_task(
+            messages, model=model, agent=agent, task_type=task_type, model_override=model_override
+        )
+        key = engine_key or self._config.engine.default
+
+        if not engine_key and "/" in target_model:
+            prov, _ = resolve_cloud_provider(target_model)
+            if prov in {"openai", "anthropic", "google", "openrouter", "deepseek", "minimax", "nim"}:
+                key = "cloud"
+
+        # Strict offline-only & disabled-provider protection: NEVER touch CloudEngine when blocked!
+        intel = self._config.intelligence
+        if key == "cloud":
+            prov, _ = resolve_cloud_provider(target_model)
+            if self._connectivity is not None:
+                allowed, deny_reason = self._connectivity.is_cloud_allowed(prov)
+            elif intel.offline_only:
+                allowed, deny_reason = False, "offline_only"
+            elif not intel.enabled_providers.get(prov, True):
+                allowed, deny_reason = False, f"provider_disabled:{prov}"
+            else:
+                allowed, deny_reason = True, "ok"
+
+            if not allowed:
+                if not intel.auto_fallback_local:
+                    raise OfflineModeError(
+                        f"Cloud request blocked ({deny_reason}) and auto_fallback_local is disabled."
+                    )
+                self._emit(
+                    EventType.MODEL_ROUTED,
+                    {
+                        "requested_model": target_model,
+                        "selected_model": intel.fallback_model,
+                        "selected_engine": "ollama",
+                        "fallback_used": True,
+                        "reason": deny_reason,
+                    },
+                )
+                return self._get_or_create_engine("ollama"), intel.fallback_model
+
+        if key in self._engines:
+            eng = self._engines[key]
+            if isinstance(eng, MultiEngine):
+                return eng.route(messages, model=target_model, task_type=task_type or "", agent=agent)
+            return eng, target_model
+
+        return self._get_or_create_engine(key), target_model
 
     def _check_budget(self, engine_key: str) -> None:
         budget = self._config.telemetry.monthly_budget_usd
@@ -180,9 +319,25 @@ class InferencePipeline:
         temperature: float = 0.7,
         max_tokens: int = 1024,
         tools: list[dict[str, Any]] | None = None,
+        task_type: str | None = None,
+        model_override: bool = False,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        eng, target_model = self.resolve_engine(engine_key=engine, model=model)
+        pre_fallback = self.preview_route(
+            model=model,
+            engine=engine,
+            agent=agent,
+            task_type=task_type,
+            model_override=model_override,
+        )
+        eng, target_model = self.resolve_engine(
+            engine_key=engine,
+            model=model,
+            messages=messages,
+            agent=agent,
+            task_type=task_type,
+            model_override=model_override,
+        )
         self._check_budget(eng.engine_id)
         safe_messages = self._guardrails.prepare_messages(messages)
 
@@ -191,14 +346,42 @@ class InferencePipeline:
             {"engine": eng.engine_id, "model": target_model, "agent": agent, "streaming": False},
         )
         start = time.perf_counter()
-        raw = eng.generate(
-            safe_messages,
-            model=target_model,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            tools=tools,
-            **kwargs,
-        )
+        fallback_used = bool(pre_fallback.get("fallback_used"))
+        try:
+            raw = eng.generate(
+                safe_messages,
+                model=target_model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                tools=tools,
+                **kwargs,
+            )
+        except (EngineConnectionError, MissingCredentialError) as exc:
+            if eng.engine_id == "cloud" and self._config.intelligence.auto_fallback_local:
+                eng = self._get_or_create_engine("ollama")
+                fallback_model = self._config.intelligence.fallback_model
+                fallback_used = True
+                self._emit(
+                    EventType.MODEL_ROUTED,
+                    {
+                        "requested_model": target_model,
+                        "selected_model": fallback_model,
+                        "selected_engine": "ollama",
+                        "fallback_used": True,
+                        "reason": str(exc),
+                    },
+                )
+                target_model = fallback_model
+                raw = eng.generate(
+                    safe_messages,
+                    model=target_model,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    tools=tools,
+                    **kwargs,
+                )
+            else:
+                raise
         elapsed = time.perf_counter() - start
 
         raw_content = str(raw.get("content", "") or "")
@@ -217,6 +400,7 @@ class InferencePipeline:
             ttft=elapsed,
             is_streaming=False,
         )
+        telemetry["fallback_used"] = fallback_used
         self._emit(EventType.INFERENCE_END, telemetry)
 
         return {
@@ -224,6 +408,7 @@ class InferencePipeline:
             "content": inspected,
             "engine": eng.engine_id,
             "model": str(raw.get("model") or target_model),
+            "fallback_used": fallback_used,
             "telemetry": telemetry,
         }
 
@@ -237,9 +422,26 @@ class InferencePipeline:
         temperature: float = 0.7,
         max_tokens: int = 1024,
         tools: list[dict[str, Any]] | None = None,
+        task_type: str | None = None,
+        model_override: bool = False,
         **kwargs: Any,
     ) -> AsyncIterator[StreamChunk]:
-        eng, target_model = self.resolve_engine(engine_key=engine, model=model)
+        pre_fallback = self.preview_route(
+            model=model,
+            engine=engine,
+            agent=agent,
+            task_type=task_type,
+            model_override=model_override,
+        )
+        stream_fallback_used = bool(pre_fallback.get("fallback_used"))
+        eng, target_model = self.resolve_engine(
+            engine_key=engine,
+            model=model,
+            messages=messages,
+            agent=agent,
+            task_type=task_type,
+            model_override=model_override,
+        )
         self._check_budget(eng.engine_id)
         safe_messages = self._guardrails.prepare_messages(messages)
 
@@ -257,14 +459,49 @@ class InferencePipeline:
         holdback_chars = 64
         last_usage: dict[str, int] = {}
 
-        async for chunk in eng.stream_full(
-            safe_messages,
-            model=target_model,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            tools=tools,
-            **kwargs,
-        ):
+        async def _iter_with_fallback() -> AsyncIterator[StreamChunk]:
+            nonlocal eng, target_model, stream_fallback_used
+            try:
+                async for c in eng.stream_full(
+                    safe_messages,
+                    model=target_model,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    tools=tools,
+                    **kwargs,
+                ):
+                    yield c
+            except (EngineConnectionError, MissingCredentialError) as exc:
+                if (
+                    eng.engine_id == "cloud"
+                    and self._config.intelligence.auto_fallback_local
+                    and first_token_at is None
+                ):
+                    eng = self._get_or_create_engine("ollama")
+                    target_model = self._config.intelligence.fallback_model
+                    stream_fallback_used = True
+                    self._emit(
+                        EventType.MODEL_ROUTED,
+                        {
+                            "selected_model": target_model,
+                            "selected_engine": "ollama",
+                            "fallback_used": True,
+                            "reason": str(exc),
+                        },
+                    )
+                    async for c in eng.stream_full(
+                        safe_messages,
+                        model=target_model,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        tools=tools,
+                        **kwargs,
+                    ):
+                        yield c
+                else:
+                    raise
+
+        async for chunk in _iter_with_fallback():
             now = time.perf_counter()
             if chunk.content:
                 if first_token_at is None:
@@ -309,7 +546,9 @@ class InferencePipeline:
                     is_streaming=True,
                     itl_samples_ms=itl_samples_ms,
                 )
+                telemetry["fallback_used"] = stream_fallback_used
                 chunk.metadata["telemetry"] = telemetry
+                chunk.metadata["fallback_used"] = stream_fallback_used
                 self._emit(EventType.INFERENCE_END, telemetry)
 
             if chunk.content or chunk.tool_calls or chunk.finish_reason is not None:

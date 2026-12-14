@@ -15,6 +15,9 @@ function encodeBase64Url(input: string): string {
 export function useAgentEvents(): void {
   const pushLiveEvent = useAppStore((s) => s.pushLiveEvent);
   const refreshApprovals = useAppStore((s) => s.refreshApprovals);
+  const refreshRuntimeStatus = useAppStore((s) => s.refreshRuntimeStatus);
+  const refreshVoiceStatus = useAppStore((s) => s.refreshVoiceStatus);
+  const refreshNotifications = useAppStore((s) => s.refreshNotifications);
 
   useEffect(() => {
     let closed = false;
@@ -39,6 +42,12 @@ export function useAgentEvents(): void {
             pushLiveEvent(parsed);
             if (parsed.event_type.startsWith("approval.")) {
               void refreshApprovals();
+            } else if (parsed.event_type === "runtime.mode_changed" || parsed.event_type === "model.routed") {
+              void refreshRuntimeStatus();
+            } else if (parsed.event_type === "voice.event") {
+              void refreshVoiceStatus();
+            } else if (parsed.event_type === "notification.created") {
+              void refreshNotifications();
             }
           } catch {
             // Ignore malformed socket frames cleanly
@@ -60,8 +69,14 @@ export function useAgentEvents(): void {
     connect();
     return () => {
       closed = true;
-      if (timer !== null) window.clearTimeout(timer);
+      if (timer) window.clearTimeout(timer);
       ws?.close();
     };
-  }, [pushLiveEvent, refreshApprovals]);
+  }, [
+    pushLiveEvent,
+    refreshApprovals,
+    refreshNotifications,
+    refreshRuntimeStatus,
+    refreshVoiceStatus,
+  ]);
 }

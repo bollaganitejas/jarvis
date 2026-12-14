@@ -261,6 +261,12 @@ def create_agents_router(container: RuntimeContainer) -> APIRouter:
             EventType.CONNECTOR_SYNC,
             EventType.SECURITY_ALERT,
             EventType.LEARNING_RUN,
+            EventType.RUNTIME_MODE_CHANGED,
+            EventType.MODEL_ROUTED,
+            EventType.VOICE_EVENT,
+            EventType.PLUGIN_EXECUTED,
+            EventType.NOTIFICATION,
+            EventType.SECURITY_FINDING,
         )
         for et in watched:
             container.bus.subscribe(et, _on_event)

@@ -23,6 +23,8 @@ class ChatCompletionRequest(BaseModel):
     agent: str = "simple"
     session_id: str | None = None
     tools: list[str] | None = None
+    task_type: str | None = None
+    model_override: bool = False
 
 
 class ModelActionRequest(BaseModel):
@@ -196,3 +198,145 @@ class EvalRunRequest(BaseModel):
     benchmark: str = "math_basic"
     model: str | None = None
     engine: str | None = None
+
+
+class RuntimeModeRequest(BaseModel):
+    offline_only: bool | None = None
+    auto_fallback_local: bool | None = None
+    fallback_model: str | None = None
+
+
+class RouterUpdateRequest(BaseModel):
+    task_routes: dict[str, str] | None = None
+    per_agent_models: dict[str, str] | None = None
+
+
+class RoutePreviewRequest(BaseModel):
+    prompt: str = ""
+    model: str | None = None
+    engine: str | None = None
+    agent: str | None = None
+    task_type: str | None = None
+    model_override: bool = False
+
+
+class ProviderToggleRequest(BaseModel):
+    enabled: bool
+
+
+class ProviderCredentialRequest(BaseModel):
+    api_key: str
+
+
+class VoiceWakeRequest(BaseModel):
+    phrase: str = "hey jarvis"
+
+
+class VoiceCommandRequest(BaseModel):
+    transcript: str
+    require_wake: bool = False
+    speak: bool | None = None
+
+
+class VoiceSettingsUpdateRequest(BaseModel):
+    wake_word_enabled: bool | None = None
+    wake_phrases: list[str] | None = None
+    wake_sensitivity: float | None = None
+    stt_backend: str | None = None
+    tts_backend: str | None = None
+    voice: str | None = None
+    speed: float | None = None
+    follow_up_window_seconds: float | None = None
+    barge_in_enabled: bool | None = None
+    speak_responses: bool | None = None
+
+
+class PluginInstallRequest(BaseModel):
+    manifest: dict[str, Any]
+    enabled: bool = True
+
+
+class PluginConfigRequest(BaseModel):
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class PluginExecuteRequest(BaseModel):
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    agent_id: str = "user"
+    approved_id: str | None = None
+
+
+class NotificationSettingsRequest(BaseModel):
+    in_app_enabled: bool | None = None
+    desktop_enabled: bool | None = None
+    telegram_enabled: bool | None = None
+    telegram_chat_id: str | None = None
+    email_enabled: bool | None = None
+    email_to: str | None = None
+    smtp_host: str | None = None
+    smtp_port: int | None = None
+    smtp_user: str | None = None
+    smtp_use_tls: bool | None = None
+    tts_announce: bool | None = None
+
+
+class NotificationCreateRequest(BaseModel):
+    event_type: str = "task_finished"
+    title: str
+    message: str
+    severity: str = "info"
+    confidential: bool = False
+    announce: bool | None = None
+
+
+class SecurityProgramCreateRequest(BaseModel):
+    name: str
+    program_type: str = "local_lab"
+    authorized_by: str = "owner"
+    domains: list[str] = Field(default_factory=list)
+    cidr_ranges: list[str] = Field(default_factory=list)
+    repo_paths: list[str] = Field(default_factory=list)
+    excluded_targets: list[str] = Field(default_factory=list)
+    notes: str = ""
+
+
+class SecurityScopeCheckRequest(BaseModel):
+    program_id: str
+    target: str
+    domain: str = "web_api"
+
+
+class SecurityEngagementStartRequest(BaseModel):
+    program_id: str
+    domain: str
+    target: str
+    title: str = ""
+    approved_id: str | None = None
+
+
+class SecurityFindingCreateRequest(BaseModel):
+    engagement_id: str
+    severity: str = "medium"
+    title: str
+    description: str
+    evidence: str = ""
+    remediation: str = ""
+
+
+class SecurityFindingStatusRequest(BaseModel):
+    status: str
+
+
+class SecurityReportGenerateRequest(BaseModel):
+    engagement_id: str
+    title: str = ""
+
+
+class SecurityAnalyzeRequest(BaseModel):
+    program_id: str
+    domain: str
+    target: str
+    artifact: str = ""
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    use_llm: bool = False
+    approved_id: str | None = None

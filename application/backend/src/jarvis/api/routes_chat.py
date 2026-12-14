@@ -12,13 +12,30 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 
 from jarvis.api.middleware import authenticate_websocket
-from jarvis.api.schemas import ChatCompletionRequest, ModelActionRequest
+from jarvis.api.schemas import (
+    ChatCompletionRequest,
+    ModelActionRequest,
+    ProviderCredentialRequest,
+    ProviderToggleRequest,
+    RoutePreviewRequest,
+    RouterUpdateRequest,
+    RuntimeModeRequest,
+)
 from jarvis.core.container import RuntimeContainer
+from jarvis.core.hardware import detect_live_resources
 from jarvis.core.registry import AgentRegistry, EngineRegistry, ModelRegistry
 from jarvis.core.types import AgentContext, Message, Role
 from jarvis.engines.base import EngineConnectionError, MissingCredentialError
 from jarvis.engines.catalog import BUILTIN_MODELS, discover_running_engines, get_engine_instance
+from jarvis.engines.cloud import CLOUD_PROVIDER_BASE_URLS
 from jarvis.engines.pipeline import BudgetExceededError
+from jarvis.engines.provider_discovery import (
+    PROVIDER_METADATA,
+    check_provider_connection,
+    discover_provider_models,
+    provider_usage_breakdown,
+)
+from jarvis.engines.routing import OfflineModeError
 from jarvis.security.guardrails import SecurityBlockError
 
 
@@ -49,6 +66,12 @@ def create_chat_router(container: RuntimeContainer) -> APIRouter:
     def system_info() -> dict[str, Any]:
         running = discover_running_engines(timeout=0.25)
         hw = container.hardware
+        live_hw = detect_live_resources(include_gpu=bool(hw.gpu and hw.gpu.vendor == "nvidia"))
+        runtime_status = (
+            container.connectivity.status_snapshot()
+            if container.connectivity is not None
+            else {"status": "online", "offline_only": container.config.intelligence.offline_only}
+        )
         return {
             "name": "Jarvis Assistant",
             "version": "0.1.0",
@@ -59,19 +82,152 @@ def create_chat_router(container: RuntimeContainer) -> APIRouter:
             "guardrail_mode": container.config.security.guardrail_mode,
             "analytics_enabled": container.analytics_service.status()["enabled"],
             "a2a_enabled": container.config.a2a.enabled,
+            "runtime_status": runtime_status,
+            "offline_only": bool(runtime_status.get("offline_only", False)),
             "hardware": {
                 "platform": hw.platform,
                 "cpu_brand": hw.cpu_brand,
                 "cpu_cores": hw.cpu_count,
                 "ram_gb": hw.ram_gb,
+                "ram_available_gb": live_hw.get("ram_available_gb"),
+                "memory_load_pct": live_hw.get("memory_load_pct"),
                 "gpu_name": hw.gpu.name if hw.gpu else None,
                 "vram_gb": hw.gpu.vram_gb if hw.gpu else 0.0,
+                "gpu_vram_used_gb": live_hw.get("gpu_vram_used_gb"),
+                "gpu_utilization_pct": live_hw.get("gpu_utilization_pct"),
             },
             "running_engines": running,
             "available_engines": EngineRegistry.keys(),
             "agents": AgentRegistry.keys(),
             "skills_count": len(container.skill_manager.list_skills()),
         }
+
+    @router.get("/v1/runtime/status")
+    def runtime_status(refresh: bool = False) -> dict[str, Any]:
+        if container.connectivity is None:
+            return {"status": "online", "offline_only": False}
+        return container.connectivity.status_snapshot(force_probe=refresh)
+
+    @router.post("/v1/runtime/mode")
+    def update_runtime_mode(req: RuntimeModeRequest) -> dict[str, Any]:
+        if container.connectivity is None:
+            raise HTTPException(status_code=503, detail="Connectivity service unavailable.")
+        return container.connectivity.update_mode_settings(
+            offline_only=req.offline_only,
+            auto_fallback_local=req.auto_fallback_local,
+            fallback_model=req.fallback_model,
+        )
+
+    @router.post("/v1/runtime/router")
+    def update_runtime_router(req: RouterUpdateRequest) -> dict[str, Any]:
+        if container.connectivity is None:
+            raise HTTPException(status_code=503, detail="Connectivity service unavailable.")
+        return container.connectivity.update_routing(
+            task_routes=req.task_routes,
+            per_agent_models=req.per_agent_models,
+        )
+
+    @router.post("/v1/runtime/route-preview")
+    def preview_runtime_route(req: RoutePreviewRequest) -> dict[str, Any]:
+        return container.pipeline.preview_route(
+            query=req.prompt,
+            model=req.model,
+            engine=req.engine,
+            agent=req.agent or "simple",
+            task_type=req.task_type,
+            model_override=req.model_override,
+        )
+
+    @router.get("/v1/providers")
+    def list_providers() -> dict[str, Any]:
+        snap = container.connectivity.status_snapshot() if container.connectivity else {}
+        key_status = container.credentials.cloud_key_status()
+        enabled_map = dict(snap.get("enabled_providers") or container.config.intelligence.enabled_providers)
+        offline_only = bool(snap.get("offline_only", False))
+        usage = provider_usage_breakdown(container.telemetry_store)
+        providers: list[dict[str, Any]] = [
+            {
+                "id": "ollama",
+                "name": PROVIDER_METADATA["ollama"]["name"],
+                "local_only": True,
+                "enabled": enabled_map.get("ollama", True),
+                "has_credential": True,
+                "offline_blocked": False,
+                "auth_method": PROVIDER_METADATA["ollama"]["auth_method"],
+                "auth_note": PROVIDER_METADATA["ollama"]["auth_note"],
+                "usage": usage["by_provider"].get("ollama", {"calls": 0, "tokens": 0, "cost_usd": 0.0}),
+            }
+        ]
+        for pid in CLOUD_PROVIDER_BASE_URLS:
+            meta = PROVIDER_METADATA.get(pid, {})
+            providers.append(
+                {
+                    "id": pid,
+                    "name": meta.get("name", pid.capitalize()),
+                    "local_only": False,
+                    "enabled": enabled_map.get(pid, pid == "google"),
+                    "has_credential": bool(key_status.get(pid, False)),
+                    "offline_blocked": offline_only,
+                    "auth_method": meta.get("auth_method", "official_api_key"),
+                    "auth_note": meta.get("auth_note", ""),
+                    "usage": usage["by_provider"].get(pid, {"calls": 0, "tokens": 0, "cost_usd": 0.0}),
+                }
+            )
+        return {"providers": providers, "runtime_status": snap, "usage_summary": usage}
+
+    @router.get("/v1/providers/usage")
+    def providers_usage() -> dict[str, Any]:
+        return provider_usage_breakdown(container.telemetry_store)
+
+    @router.post("/v1/providers/{provider_id}/toggle")
+    def toggle_provider(provider_id: str, req: ProviderToggleRequest) -> dict[str, Any]:
+        if container.connectivity is None:
+            raise HTTPException(status_code=503, detail="Connectivity service unavailable.")
+        updated = container.connectivity.set_provider_enabled(provider_id, req.enabled)
+        return {
+            "provider_id": provider_id.lower(),
+            "enabled": bool(req.enabled),
+            "enabled_providers": updated,
+        }
+
+    @router.post("/v1/providers/{provider_id}/credentials")
+    def set_provider_credentials(provider_id: str, req: ProviderCredentialRequest) -> dict[str, Any]:
+        pid = provider_id.strip().lower()
+        if pid not in CLOUD_PROVIDER_BASE_URLS:
+            raise HTTPException(status_code=400, detail=f"Provider '{provider_id}' does not accept API keys.")
+        if not req.api_key.strip():
+            raise HTTPException(status_code=400, detail="Official API key cannot be empty.")
+        container.credentials.set_cloud_key(pid, req.api_key.strip())
+        return {"provider_id": pid, "configured": True}
+
+    @router.post("/v1/providers/{provider_id}/test")
+    def test_provider(provider_id: str) -> dict[str, Any]:
+        return check_provider_connection(
+            provider_id,
+            credentials=container.credentials,
+            connectivity=container.connectivity,
+            ollama_host=container.config.engine.host,
+        )
+
+    @router.post("/v1/providers/{provider_id}/discover")
+    def discover_models_for_provider(provider_id: str) -> dict[str, Any]:
+        pid = provider_id.strip().lower()
+        if pid != "ollama" and container.connectivity is not None and container.connectivity.offline_only:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Cloud model discovery for '{pid}' is blocked in offline-only mode.",
+            )
+        try:
+            models = discover_provider_models(
+                pid,
+                credentials=container.credentials,
+                ollama_host=container.config.engine.host,
+            )
+            return {"provider_id": pid, "models": models, "count": len(models)}
+        except MissingCredentialError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (EngineConnectionError, ValueError) as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @router.get("/v1/models")
     def list_models() -> dict[str, Any]:
@@ -90,6 +246,7 @@ def create_chat_router(container: RuntimeContainer) -> APIRouter:
                     "supports_tools": spec.supports_tools,
                     "supports_vision": spec.supports_vision,
                     "ram_required_gb": spec.estimated_vram_gb,
+                    "offline_capable": spec.engine != "cloud",
                     "tags": list(spec.tags),
                 }
             )
@@ -102,8 +259,28 @@ def create_chat_router(container: RuntimeContainer) -> APIRouter:
                         "object": "model",
                         "owned_by": spec.provider,
                         "engine": spec.engine,
+                        "offline_capable": spec.engine != "cloud",
                     }
                 )
+                seen.add(spec.model_id)
+        try:
+            ollama = get_engine_instance("ollama", host=container.config.engine.host, timeout_seconds=0.8)
+            for m in ollama.list_models():
+                if m.model_id not in seen:
+                    items.append(
+                        {
+                            "id": m.model_id,
+                            "object": "model",
+                            "owned_by": "ollama",
+                            "engine": "ollama",
+                            "parameter_count_b": m.parameter_count_b,
+                            "offline_capable": True,
+                            "installed_local": True,
+                        }
+                    )
+                    seen.add(m.model_id)
+        except Exception:  # noqa: BLE001
+            pass
         return {"object": "list", "data": items}
 
     @router.post("/v1/models/pull")
@@ -151,6 +328,7 @@ def create_chat_router(container: RuntimeContainer) -> APIRouter:
             async def sse_gen() -> AsyncIterator[str]:
                 full_parts: list[str] = []
                 last_telemetry: dict[str, Any] = {}
+                fallback_used = False
                 try:
                     async for chunk in container.pipeline.stream(
                         messages,
@@ -159,11 +337,15 @@ def create_chat_router(container: RuntimeContainer) -> APIRouter:
                         agent=req.agent,
                         temperature=req.temperature,
                         max_tokens=req.max_tokens,
+                        task_type=req.task_type,
+                        model_override=req.model_override,
                     ):
                         if chunk.content:
                             full_parts.append(chunk.content)
                         if "telemetry" in chunk.metadata:
                             last_telemetry = chunk.metadata["telemetry"]
+                        if "fallback_used" in chunk.metadata:
+                            fallback_used = bool(chunk.metadata["fallback_used"])
                         payload = {
                             "id": comp_id,
                             "object": "chat.completion.chunk",
@@ -179,8 +361,10 @@ def create_chat_router(container: RuntimeContainer) -> APIRouter:
                         }
                         if chunk.tool_calls:
                             payload["choices"][0]["delta"]["tool_calls"] = chunk.tool_calls
-                        if last_telemetry and chunk.finish_reason is not None:
-                            payload["telemetry"] = last_telemetry
+                        if chunk.finish_reason is not None:
+                            payload["fallback_used"] = fallback_used
+                            if last_telemetry:
+                                payload["telemetry"] = last_telemetry
                         yield f"data: {json.dumps(payload)}\n\n"
                     if req.session_id and full_parts:
                         container.session_store.append_message(
@@ -192,6 +376,7 @@ def create_chat_router(container: RuntimeContainer) -> APIRouter:
                     MissingCredentialError,
                     BudgetExceededError,
                     EngineConnectionError,
+                    OfflineModeError,
                 ) as exc:
                     err = {"error": {"message": str(exc), "type": type(exc).__name__}}
                     yield f"data: {json.dumps(err)}\n\n"
@@ -214,6 +399,7 @@ def create_chat_router(container: RuntimeContainer) -> APIRouter:
                 content = ares.content
                 model_used = str(ares.metadata.get("model") or target_model)
                 telemetry = ares.metadata.get("telemetry") or {}
+                fallback_used = bool(ares.metadata.get("fallback_used", False))
                 usage = {
                     "prompt_tokens": int(telemetry.get("prompt_tokens") or 0),
                     "completion_tokens": int(telemetry.get("completion_tokens") or 0),
@@ -228,6 +414,8 @@ def create_chat_router(container: RuntimeContainer) -> APIRouter:
                     agent=req.agent,
                     temperature=req.temperature,
                     max_tokens=req.max_tokens,
+                    task_type=req.task_type,
+                    model_override=req.model_override,
                 )
                 content = str(res.get("content") or "")
                 model_used = str(res.get("model") or target_model)
@@ -238,12 +426,15 @@ def create_chat_router(container: RuntimeContainer) -> APIRouter:
                     "total_tokens": int(telemetry.get("total_tokens") or 0),
                 }
                 tool_calls = res.get("tool_calls")
+                fallback_used = bool(res.get("fallback_used", telemetry.get("fallback_used", False)))
         except SecurityBlockError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except MissingCredentialError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except BudgetExceededError as exc:
             raise HTTPException(status_code=402, detail=str(exc)) from exc
+        except OfflineModeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except EngineConnectionError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -256,6 +447,7 @@ def create_chat_router(container: RuntimeContainer) -> APIRouter:
             "object": "chat.completion",
             "created": created,
             "model": model_used,
+            "fallback_used": fallback_used,
             "choices": [
                 {
                     "index": 0,
@@ -293,6 +485,8 @@ def create_chat_router(container: RuntimeContainer) -> APIRouter:
                     model=target_model,
                     engine=payload.get("engine"),
                     agent=str(payload.get("agent") or "simple"),
+                    task_type=payload.get("task_type"),
+                    model_override=bool(payload.get("model_override", False)),
                 ):
                     if chunk.content:
                         await websocket.send_json({"type": "token", "content": chunk.content})

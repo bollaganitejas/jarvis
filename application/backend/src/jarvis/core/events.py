@@ -35,6 +35,12 @@ class EventType(StrEnum):
     AGENT_TICK = "agent.tick"
     CONNECTOR_SYNC = "connector.sync"
     LEARNING_RUN = "learning.run"
+    RUNTIME_MODE_CHANGED = "runtime.mode_changed"
+    MODEL_ROUTED = "model.routed"
+    VOICE_EVENT = "voice.event"
+    PLUGIN_EXECUTED = "plugin.executed"
+    NOTIFICATION = "notification.created"
+    SECURITY_FINDING = "security.finding"
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +64,7 @@ class EventBus:
         self._wildcard_subscribers: list[EventHandler] = []
         self._record_history = record_history
         self._history: deque[Event] = deque(maxlen=max_history)
+        self._tls = threading.local()
 
     def subscribe(self, event_type: EventType, handler: EventHandler) -> None:
         with self._lock:
@@ -86,13 +93,33 @@ class EventBus:
         with self._lock:
             if self._record_history:
                 self._history.append(event)
-            targets = list(self._subscribers.get(event_type, [])) + list(self._wildcard_subscribers)
 
-        for handler in targets:
-            try:
-                handler(event)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("EventBus listener failed for %s: %s", event_type.value, exc)
+        queue: deque[Event] | None = getattr(self._tls, "pending", None)
+        if queue is None:
+            queue = deque()
+            self._tls.pending = queue
+
+        if getattr(self._tls, "dispatching", False):
+            # Enqueue re-entrant events breadth-first so causal event order is preserved.
+            queue.append(event)
+            return event
+
+        self._tls.dispatching = True
+        queue.append(event)
+        try:
+            while queue:
+                current = queue.popleft()
+                with self._lock:
+                    targets = list(self._subscribers.get(current.event_type, [])) + list(
+                        self._wildcard_subscribers
+                    )
+                for handler in targets:
+                    try:
+                        handler(current)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("EventBus listener failed for %s: %s", current.event_type.value, exc)
+        finally:
+            self._tls.dispatching = False
         return event
 
     def history(self, *, limit: int = 100) -> list[Event]:

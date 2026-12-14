@@ -59,6 +59,12 @@ class RuntimeContainer:
         self.tool_executor: Any = None
         self.skill_manager: Any = None
         self.prompt_builder: Any = None
+        self.connectivity: Any = None
+        self.model_router: Any = None
+        self.voice_controller: Any = None
+        self.plugin_manager: Any = None
+        self.notification_service: Any = None
+        self.security_research: Any = None
         self.pipeline: Any = None
         self.agent_manager: Any = None
         self.agent_executor: Any = None

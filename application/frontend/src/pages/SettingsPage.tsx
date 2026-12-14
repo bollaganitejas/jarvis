@@ -1,205 +1,206 @@
-import { CheckCircle2, Cloud, DownloadCloud, KeyRound, Shield } from "lucide-react";
+import { CheckCircle2, RefreshCw, ShieldAlert, SunMoon, WifiOff } from "lucide-react";
 import { useEffect, useState } from "react";
 import { getApiConfig, jarvisApi, saveApiConfig } from "../lib/api";
 import { useAppStore } from "../store";
 
 export function SettingsPage() {
-  const refreshInfo = useAppStore((s) => s.refreshInfo);
   const initial = getApiConfig();
   const [baseUrl, setBaseUrl] = useState(initial.baseUrl);
   const [apiKey, setApiKey] = useState(initial.apiKey);
-
-  const [cloudStatus, setCloudStatus] = useState<Record<string, boolean>>({});
-  const [newKeys, setNewKeys] = useState<Record<string, string>>({});
-
   const [analyticsEnabled, setAnalyticsEnabled] = useState(false);
-  const [leaderboardEnabled, setLeaderboardEnabled] = useState(false);
-  const [allowlist, setAllowlist] = useState<string[]>([]);
-  const [updateResult, setUpdateResult] = useState<string>("");
-  const [notice, setNotice] = useState("");
-  const [err, setErr] = useState("");
+  const [offlineOnly, setOfflineOnly] = useState(false);
+  const [autoFallback, setAutoFallback] = useState(true);
+  const [fallbackModel, setFallbackModel] = useState("qwen3.5:2b");
+  const [updateMsg, setUpdateMsg] = useState("");
+  const [msg, setMsg] = useState("");
+
+  const theme = useAppStore((s) => s.theme);
+  const setTheme = useAppStore((s) => s.setTheme);
+  const systemInfo = useAppStore((s) => s.systemInfo);
+  const refreshInfo = useAppStore((s) => s.refreshInfo);
+  const refreshRuntimeStatus = useAppStore((s) => s.refreshRuntimeStatus);
 
   useEffect(() => {
     jarvisApi
-      .settingsKeys()
-      .then((res) => setCloudStatus(res.cloud))
+      .analyticsStatus()
+      .then((s) => setAnalyticsEnabled(s.enabled))
       .catch(() => {});
     jarvisApi
-      .analyticsStatus()
-      .then((st) => {
-        setAnalyticsEnabled(st.enabled);
-        setLeaderboardEnabled(st.leaderboard_enabled);
-        setAllowlist(st.allowlisted_fields);
+      .runtimeStatus()
+      .then((r) => {
+        setOfflineOnly(Boolean(r.offline_only));
+        setAutoFallback(r.auto_fallback_local ?? true);
+        setFallbackModel(r.fallback_model ?? "qwen3.5:2b");
       })
       .catch(() => {});
   }, []);
 
-  const handleSaveEndpoint = async () => {
+  const saveConn = async () => {
     saveApiConfig(baseUrl, apiKey);
     await refreshInfo();
-    setNotice("API endpoint & bearer key updated in browser storage.");
+    setMsg("Saved API endpoint & bearer settings.");
   };
 
-  const handleSaveCloudKeys = async () => {
-    setErr("");
-    try {
-      const res = await jarvisApi.saveCloudKeys(newKeys);
-      setCloudStatus(res.cloud);
-      setNewKeys({});
-      setNotice("Cloud provider credentials stored cleanly inside local vault (0o600).");
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : "Failed to save cloud credentials");
-    }
+  const saveRuntimePrefs = async () => {
+    await jarvisApi.setRuntimeMode({
+      offline_only: offlineOnly,
+      auto_fallback_local: autoFallback,
+      fallback_model: fallbackModel,
+    });
+    await refreshRuntimeStatus();
+    setMsg("Saved local-first runtime mode preferences.");
   };
 
-  const handleAnalyticsToggle = async (nextEnabled: boolean, nextBoard: boolean) => {
-    try {
-      await jarvisApi.setAnalyticsConsent(nextEnabled, nextBoard);
-      setAnalyticsEnabled(nextEnabled);
-      setLeaderboardEnabled(nextBoard);
-      setNotice(`Privacy telemetry preference saved (enabled=${String(nextEnabled)}).`);
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : "Failed to update analytics consent");
-    }
+  const toggleAnalytics = async (next: boolean) => {
+    await jarvisApi.setAnalyticsConsent(next);
+    setAnalyticsEnabled(next);
   };
 
-  const handleCheckUpdates = async () => {
-    setUpdateResult("Checking signed release manifest...");
-    try {
-      const res = await jarvisApi.checkUpdates();
-      setUpdateResult(
-        `Status: ${res.status} | Current: ${res.current_version} | Latest: ${res.latest_version} | Signature Verified: ${String(
-          res.verified
-        )}`
-      );
-    } catch (e) {
-      setUpdateResult(e instanceof Error ? e.message : "Update check failed");
-    }
+  const checkUpdates = async () => {
+    const res = await jarvisApi.checkUpdates();
+    setUpdateMsg(
+      `Status: ${res.status} · current v${res.current_version} (verified=${String(res.verified)})`
+    );
   };
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6">
+    <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-bold text-white">Settings, Credentials & Privacy Controls</h1>
-        <p className="text-xs text-slate-400">
-          Configure server bearer auth, cloud API keys, opt-in telemetry, and Ed25519 signed update checks.
+        <h1 className="text-xl font-semibold text-slate-100">System Settings</h1>
+        <p className="text-sm text-slate-400">
+          Configure appearance, local-first offline guarantees, connection auth, privacy telemetry, and updates.
         </p>
       </div>
 
-      {notice && (
-        <div className="flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-200">
-          <CheckCircle2 className="h-4 w-4" /> {notice}
-        </div>
-      )}
-      {err && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-xs text-rose-200">
-          {err}
+      {msg && (
+        <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-300 flex items-center gap-2">
+          <CheckCircle2 className="h-4 w-4" /> {msg}
         </div>
       )}
 
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
-        <h2 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
-          <KeyRound className="h-4 w-4 text-cyan-400" /> Server Connection & Bearer Auth
-        </h2>
-        <div className="grid gap-3 sm:grid-cols-2 text-xs">
-          <div>
-            <label className="mb-1 block text-slate-400">API Base URL (blank = same origin)</label>
+      <div className="grid gap-4 lg:grid-cols-2 text-xs">
+        <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-4 space-y-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-200">
+            <SunMoon className="h-4 w-4 text-cyan-400" /> Appearance & Connection
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-slate-400">Theme:</span>
+            {(["dark", "light"] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => setTheme(t)}
+                className={`rounded-lg px-3 py-1 capitalize font-medium ${
+                  theme === t ? "bg-cyan-600 text-white" : "border border-slate-700 bg-slate-950 text-slate-300"
+                }`}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
+          <label className="block space-y-1">
+            <span className="text-slate-400">API Base URL (optional override)</span>
             <input
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
-              placeholder="http://127.0.0.1:8000"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+              placeholder="Same origin (leave empty) or http://127.0.0.1:8000"
+              className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
             />
-          </div>
-          <div>
-            <label className="mb-1 block text-slate-400">Bearer API Key (jvs_sk_...)</label>
+          </label>
+          <label className="block space-y-1">
+            <span className="text-slate-400">Server Bearer API Key</span>
             <input
               type="password"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
-              placeholder="Optional on localhost"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+              placeholder="Optional when loopback-only"
+              className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
             />
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={() => void handleSaveEndpoint()}
-          className="rounded-lg bg-cyan-500 px-4 py-1.5 text-xs font-semibold text-slate-950"
-        >
-          Save Connection
-        </button>
-      </section>
-
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
-        <h2 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
-          <Cloud className="h-4 w-4 text-emerald-400" /> Cloud LLM Provider Vault
-        </h2>
-        <div className="grid gap-3 sm:grid-cols-2 text-xs">
-          {Object.entries(cloudStatus).map(([prov, isSet]) => (
-            <div key={prov} className="space-y-1">
-              <div className="flex justify-between">
-                <span className="font-medium uppercase text-slate-200">{prov}</span>
-                <span className={isSet ? "text-emerald-400" : "text-slate-500"}>
-                  {isSet ? "Configured" : "Unconfigured"}
-                </span>
-              </div>
-              <input
-                type="password"
-                value={newKeys[prov] ?? ""}
-                onChange={(e) => setNewKeys((prev) => ({ ...prev, [prov]: e.target.value }))}
-                placeholder={`Set ${prov} API key...`}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-white"
-              />
-            </div>
-          ))}
-        </div>
-        <button
-          type="button"
-          onClick={() => void handleSaveCloudKeys()}
-          className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950"
-        >
-          Save Cloud Keys
-        </button>
-      </section>
-
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-3 text-xs">
-        <h2 className="flex items-center gap-2 font-semibold uppercase tracking-wider text-slate-300">
-          <Shield className="h-4 w-4 text-cyan-400" /> Opt-In Anonymous Analytics & Updates
-        </h2>
-        <label className="flex cursor-pointer items-center gap-2 text-slate-200">
-          <input
-            type="checkbox"
-            checked={analyticsEnabled}
-            onChange={(e) => void handleAnalyticsToggle(e.target.checked, leaderboardEnabled)}
-          />
-          <span>Share anonymous aggregate hardware/benchmark telemetry (opt-in only, disabled by default)</span>
-        </label>
-        <label className="flex cursor-pointer items-center gap-2 text-slate-200">
-          <input
-            type="checkbox"
-            checked={leaderboardEnabled}
-            onChange={(e) => void handleAnalyticsToggle(analyticsEnabled, e.target.checked)}
-          />
-          <span>Opt-in to public model throughput leaderboard comparison</span>
-        </label>
-        {allowlist.length > 0 && (
-          <div className="text-[11px] text-slate-500">
-            Strict field allowlist: {allowlist.join(", ")}
-          </div>
-        )}
-
-        <div className="border-t border-slate-800 pt-3">
+          </label>
           <button
             type="button"
-            onClick={() => void handleCheckUpdates()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+            onClick={() => void saveConn()}
+            className="rounded-lg bg-cyan-600 px-3 py-2 font-semibold text-white hover:bg-cyan-500"
           >
-            <DownloadCloud className="h-3.5 w-3.5 text-cyan-400" /> Check Signed Release Updates
+            Save Connection
           </button>
-          {updateResult && <p className="mt-2 font-mono text-[11px] text-slate-300">{updateResult}</p>}
         </div>
-      </section>
+
+        <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-4 space-y-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-200">
+            <WifiOff className="h-4 w-4 text-cyan-400" /> Local-First Mode & Fallback
+          </div>
+          <label className="flex items-center gap-2 text-slate-300">
+            <input
+              type="checkbox"
+              checked={offlineOnly}
+              onChange={(e) => setOfflineOnly(e.target.checked)}
+            />
+            Strict Offline-Only Mode (never send any cloud requests)
+          </label>
+          <label className="flex items-center gap-2 text-slate-300">
+            <input
+              type="checkbox"
+              checked={autoFallback}
+              onChange={(e) => setAutoFallback(e.target.checked)}
+            />
+            Auto-Fallback to Local Ollama When Cloud/Internet Unavailable
+          </label>
+          <label className="block space-y-1">
+            <span className="text-slate-400">Fallback Local Model</span>
+            <input
+              value={fallbackModel}
+              onChange={(e) => setFallbackModel(e.target.value)}
+              className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+            />
+          </label>
+          <button
+            type="button"
+            onClick={() => void saveRuntimePrefs()}
+            className="rounded-lg bg-cyan-600 px-3 py-2 font-semibold text-white hover:bg-cyan-500"
+          >
+            Apply Mode Policy
+          </button>
+        </div>
+
+        <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-4 space-y-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-200">
+            <ShieldAlert className="h-4 w-4 text-cyan-400" /> Privacy & Signed Updates
+          </div>
+          <label className="flex items-center gap-2 text-slate-300">
+            <input
+              type="checkbox"
+              checked={analyticsEnabled}
+              onChange={(e) => void toggleAnalytics(e.target.checked)}
+            />
+            Opt-in Anonymous Performance Analytics (strict PII/secret allowlist)
+          </label>
+          <button
+            type="button"
+            onClick={() => void checkUpdates()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-200 hover:border-cyan-500/50"
+          >
+            <RefreshCw className="h-3.5 w-3.5" /> Check Signed Release Updates
+          </button>
+          {updateMsg && <div className="font-mono text-slate-300">{updateMsg}</div>}
+        </div>
+
+        {systemInfo && (
+          <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-4 space-y-2">
+            <div className="text-sm font-semibold text-slate-200">Host Environment</div>
+            <div className="text-slate-300 space-y-1 font-mono">
+              <div>Platform: {systemInfo.hardware.platform}</div>
+              <div>
+                CPU: {systemInfo.hardware.cpu_brand} ({systemInfo.hardware.cpu_cores} cores)
+              </div>
+              <div>
+                RAM: {systemInfo.hardware.ram_gb} GB · GPU: {systemInfo.hardware.gpu_name ?? "None"}
+              </div>
+              <div>Running Engines: {systemInfo.running_engines.join(", ") || "none"}</div>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

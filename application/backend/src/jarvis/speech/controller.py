@@ -1,0 +1,770 @@
+"""Voice Pipeline Controller: wake state, interruption, follow-up mode & safe intent routing."""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from jarvis.core.events import EventBus, EventType
+from jarvis.core.paths import get_jarvis_home
+from jarvis.core.registry import SpeechRegistry, TTSRegistry
+from jarvis.core.types import Message, Role
+from jarvis.engines.routing import OfflineModeError
+from jarvis.speech.offline import OpenWakeWordDetector, offline_speech_readiness
+
+_CLOUD_SPEECH_BACKENDS = {"openai_whisper", "deepgram", "openai", "cartesia", "elevenlabs"}
+
+_CONFIRM_RE = re.compile(
+    r"^(?:please\s+)?(?:confirm|approve|yes\s+confirm|proceed\s+with)\b(?:\s+([a-z0-9_-]+))?$",
+    re.IGNORECASE,
+)
+_CANCEL_CONFIRM_RE = re.compile(
+    r"^(?:cancel|deny|reject|stop\s+confirmation)(?:\s+([a-z0-9_-]+))?$",
+    re.IGNORECASE,
+)
+_RAW_SHELL_RE = re.compile(
+    r"\b(?:run\s+shell|execute\s+shell|bash\s+-c|powershell\s+-c|cmd\s+/c|rm\s+-rf|del\s+/f|sudo\s+)\b",
+    re.IGNORECASE,
+)
+_DESTRUCTIVE_RE = re.compile(
+    r"\b(?:delete|remove|wipe|purge|drop|format|shutdown|restart|kill|terminate|uninstall)\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass(slots=True)
+class VoiceSettings:
+    """User-configurable voice & offline audio pipeline settings."""
+
+    wake_word_enabled: bool = True
+    wake_phrases: list[str] = field(default_factory=lambda: ["hey jarvis", "wake up jarvis"])
+    wake_sensitivity: float = 0.5
+    stt_backend: str = "faster_whisper"
+    tts_backend: str = "piper"
+    voice: str = "en_US-lessac-medium"
+    speed: float = 1.0
+    follow_up_window_seconds: float = 15.0
+    barge_in_enabled: bool = True
+    speak_responses: bool = True
+
+
+@dataclass(slots=True)
+class VoiceIntent:
+    """Deterministic voice command classification without blind shell execution."""
+
+    intent: str
+    summary: str
+    route: str | None = None
+    model: str | None = None
+    offline_only: bool | None = None
+    plugin_id: str | None = None
+    plugin_args: dict[str, Any] = field(default_factory=dict)
+    query: str = ""
+    sensitive: bool = False
+    requires_confirmation: bool = False
+    blocked_reason: str = ""
+
+
+def strip_wake_phrase(text: str, phrases: tuple[str, ...] | list[str]) -> tuple[bool, str]:
+    """Strip a leading wake phrase from recognized text cleanly."""
+    clean = " ".join(text.strip().split())
+    low = clean.lower()
+    ordered = sorted({*(p.strip().lower() for p in phrases if p.strip()), "jarvis"}, key=len, reverse=True)
+    for phrase in ordered:
+        if low == phrase:
+            return True, ""
+        for sep in (", ", ": ", " "):
+            prefix = phrase + sep
+            if low.startswith(prefix):
+                return True, clean[len(prefix) :].strip()
+    return False, clean
+
+
+def parse_voice_intent(transcript: str, wake_phrases: list[str] | tuple[str, ...] = ()) -> VoiceIntent:
+    """Parse transcript into deterministic safe intents or confirmation-gated sensitive actions."""
+    phrases = tuple(wake_phrases) or OpenWakeWordDetector.DEFAULT_PHRASES
+    had_wake, cmd = strip_wake_phrase(transcript, phrases)
+    text = cmd.strip().rstrip(".!?")
+    low = text.lower()
+
+    if not text and had_wake:
+        return VoiceIntent(intent="wake_ack", summary="Wake phrase acknowledged.")
+
+    m_conf = _CONFIRM_RE.match(low)
+    if m_conf:
+        return VoiceIntent(
+            intent="confirm_action",
+            summary="Confirm pending sensitive action.",
+            plugin_args={"approval_id": m_conf.group(1) or ""},
+        )
+
+    m_deny = _CANCEL_CONFIRM_RE.match(low)
+    if m_deny:
+        return VoiceIntent(
+            intent="deny_action",
+            summary="Cancel pending sensitive action.",
+            plugin_args={"approval_id": m_deny.group(1) or ""},
+        )
+
+    if _RAW_SHELL_RE.search(low):
+        return VoiceIntent(
+            intent="blocked_shell",
+            summary="Arbitrary voice-driven shell execution is blocked for safety.",
+            sensitive=True,
+            requires_confirmation=False,
+            blocked_reason="Arbitrary shell command execution from voice transcripts is disabled.",
+        )
+
+    if any(
+        p in low for p in ("activate offline mode", "switch to offline", "enable offline mode", "go offline")
+    ):
+        return VoiceIntent(
+            intent="mode_offline", summary="Activate strict offline-only mode.", offline_only=True
+        )
+
+    if any(p in low for p in ("activate online mode", "switch to online", "enable online mode", "go online")):
+        return VoiceIntent(intent="mode_online", summary="Switch to online mode.", offline_only=False)
+
+    if "switch to gemini" in low or "use gemini" in low:
+        return VoiceIntent(
+            intent="switch_model", summary="Switch active model to Gemini.", model="google/gemini-2.5-flash"
+        )
+
+    if any(p in low for p in ("switch to local", "use local model", "use ollama", "switch to ollama")):
+        return VoiceIntent(
+            intent="switch_model", summary="Switch active model to local Ollama.", model="__fallback_local__"
+        )
+
+    if any(
+        p in low
+        for p in (
+            "show my security findings",
+            "show security findings",
+            "open security dashboard",
+            "open security",
+        )
+    ):
+        return VoiceIntent(
+            intent="security_findings", summary="Show security findings summary.", route="/security"
+        )
+
+    if any(
+        p in low
+        for p in (
+            "start an approved research job",
+            "start approved research job",
+            "start security scan",
+            "run security scan",
+        )
+    ):
+        return VoiceIntent(
+            intent="security_research_start",
+            summary="Start an authorized Jarvis Security research job.",
+            route="/security",
+            query=text,
+            sensitive=True,
+            requires_confirmation=True,
+        )
+
+    if any(p in low for p in ("read my notifications", "check notifications", "show notifications")):
+        return VoiceIntent(
+            intent="read_notifications", summary="Read pending notifications.", route="/notifications"
+        )
+
+    if any(p in low for p in ("system info", "check hardware", "check system")):
+        return VoiceIntent(
+            intent="run_plugin",
+            summary="Inspect local system information.",
+            plugin_id="system_info",
+            plugin_args={},
+        )
+
+    if any(p in low for p in ("open my files", "open files", "show my files")):
+        return VoiceIntent(
+            intent="navigate",
+            summary="Open local files workspace.",
+            route="/memory",
+            plugin_id="file_manager",
+        )
+
+    nav_map = {
+        "plugins": "/plugins",
+        "marketplace": "/plugins",
+        "models": "/models",
+        "providers": "/providers",
+        "voice settings": "/voice",
+        "tasks": "/tasks",
+        "task manager": "/tasks",
+        "memory": "/memory",
+        "settings": "/settings",
+    }
+    for kw, route in nav_map.items():
+        if f"open {kw}" in low or f"show {kw}" in low or f"go to {kw}" in low:
+            return VoiceIntent(intent="navigate", summary=f"Navigate to {kw}.", route=route)
+
+    if any(
+        p in low
+        for p in (
+            "analyze this repository",
+            "analyse this repository",
+            "analyze repository",
+            "analyze workspace",
+        )
+    ):
+        return VoiceIntent(
+            intent="coding_analysis",
+            summary="Analyze workspace repository locally using coding routing.",
+            query=text,
+            plugin_id="coding_assistant",
+        )
+
+    if _DESTRUCTIVE_RE.search(low) or low.startswith(("launch ", "open app ", "run plugin ")):
+        return VoiceIntent(
+            intent="sensitive_request",
+            summary=f"Sensitive voice request requiring confirmation: {text}",
+            query=text,
+            sensitive=True,
+            requires_confirmation=True,
+        )
+
+    return VoiceIntent(intent="chat", summary="Conversational voice query.", query=text)
+
+
+class VoiceController:
+    """Manages local-first wake state, barge-in interruption, follow-up window & voice actions."""
+
+    def __init__(
+        self,
+        *,
+        home: Path | None = None,
+        bus: EventBus | None = None,
+        connectivity: Any = None,
+        pipeline: Any = None,
+        approvals: Any = None,
+        credentials: Any = None,
+        notification_service: Any = None,
+        security_research: Any = None,
+        plugin_manager: Any = None,
+    ) -> None:
+        self._lock = threading.RLock()
+        self._home = Path(home) if home is not None else get_jarvis_home(create=True)
+        self._settings_path = self._home / "voice_settings.json"
+        self._bus = bus
+        self._connectivity = connectivity
+        self._pipeline = pipeline
+        self._approvals = approvals
+        self._credentials = credentials
+        self._notifications = notification_service
+        self._security = security_research
+        self._plugins = plugin_manager
+
+        self.settings = VoiceSettings()
+        self._load_settings()
+
+        self._state = "idle"
+        self._last_wake_at = 0.0
+        self._follow_up_until = 0.0
+        self._last_transcript = ""
+        self._last_response = ""
+        self._interrupt_generation = 0
+        self._pending_voice_actions: dict[str, VoiceIntent] = {}
+        self._detector = OpenWakeWordDetector(
+            phrases=self.settings.wake_phrases,
+            sensitivity=self.settings.wake_sensitivity,
+        )
+
+    def _load_settings(self) -> None:
+        if not self._settings_path.is_file():
+            return
+        try:
+            data = json.loads(self._settings_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(data, dict):
+            return
+        if "wake_word_enabled" in data:
+            self.settings.wake_word_enabled = bool(data["wake_word_enabled"])
+        if isinstance(data.get("wake_phrases"), list) and data["wake_phrases"]:
+            self.settings.wake_phrases = [
+                str(p).strip().lower() for p in data["wake_phrases"] if str(p).strip()
+            ]
+        if "wake_sensitivity" in data:
+            self.settings.wake_sensitivity = max(0.05, min(0.99, float(data["wake_sensitivity"])))
+        if data.get("stt_backend"):
+            self.settings.stt_backend = str(data["stt_backend"])
+        if data.get("tts_backend"):
+            self.settings.tts_backend = str(data["tts_backend"])
+        if data.get("voice"):
+            self.settings.voice = str(data["voice"])
+        if "speed" in data:
+            self.settings.speed = max(0.5, min(2.0, float(data["speed"])))
+        if "follow_up_window_seconds" in data:
+            self.settings.follow_up_window_seconds = max(
+                0.0, min(120.0, float(data["follow_up_window_seconds"]))
+            )
+        if "barge_in_enabled" in data:
+            self.settings.barge_in_enabled = bool(data["barge_in_enabled"])
+        if "speak_responses" in data:
+            self.settings.speak_responses = bool(data["speak_responses"])
+
+    def _persist_settings(self) -> None:
+        self._home.mkdir(parents=True, exist_ok=True)
+        self._settings_path.write_text(
+            json.dumps(asdict(self.settings), indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+
+    def _emit(self, event_name: str, extra: dict[str, Any] | None = None) -> None:
+        if self._bus is not None:
+            self._bus.publish(
+                EventType.VOICE_EVENT,
+                {
+                    "event": event_name,
+                    "state": self._state,
+                    "follow_up_active": self.is_follow_up_active(),
+                    **(extra or {}),
+                },
+            )
+
+    def is_follow_up_active(self) -> bool:
+        with self._lock:
+            return self._follow_up_until > time.time()
+
+    def update_settings(self, **kwargs: Any) -> dict[str, Any]:
+        with self._lock:
+            if "wake_word_enabled" in kwargs and kwargs["wake_word_enabled"] is not None:
+                self.settings.wake_word_enabled = bool(kwargs["wake_word_enabled"])
+            if kwargs.get("wake_phrases"):
+                self.settings.wake_phrases = [
+                    str(p).strip().lower() for p in kwargs["wake_phrases"] if str(p).strip()
+                ]
+            if kwargs.get("wake_sensitivity") is not None:
+                self.settings.wake_sensitivity = max(0.05, min(0.99, float(kwargs["wake_sensitivity"])))
+            if kwargs.get("stt_backend"):
+                self.settings.stt_backend = str(kwargs["stt_backend"])
+            if kwargs.get("tts_backend"):
+                self.settings.tts_backend = str(kwargs["tts_backend"])
+            if kwargs.get("voice"):
+                self.settings.voice = str(kwargs["voice"])
+            if kwargs.get("speed") is not None:
+                self.settings.speed = max(0.5, min(2.0, float(kwargs["speed"])))
+            if kwargs.get("follow_up_window_seconds") is not None:
+                self.settings.follow_up_window_seconds = max(
+                    0.0, min(120.0, float(kwargs["follow_up_window_seconds"]))
+                )
+            if "barge_in_enabled" in kwargs and kwargs["barge_in_enabled"] is not None:
+                self.settings.barge_in_enabled = bool(kwargs["barge_in_enabled"])
+            if "speak_responses" in kwargs and kwargs["speak_responses"] is not None:
+                self.settings.speak_responses = bool(kwargs["speak_responses"])
+            self._detector = OpenWakeWordDetector(
+                phrases=self.settings.wake_phrases,
+                sensitivity=self.settings.wake_sensitivity,
+            )
+            self._persist_settings()
+            self._emit("settings_updated")
+            return self.status()
+
+    def set_detector_scorer(self, scorer: Any) -> None:
+        """Attach a custom audio frame scorer onto OpenWakeWordDetector."""
+        with self._lock:
+            self._detector = OpenWakeWordDetector(
+                phrases=self.settings.wake_phrases,
+                sensitivity=self.settings.wake_sensitivity,
+                scorer=scorer,
+            )
+
+    def wake(self, *, phrase: str | None = None, audio_bytes: bytes | None = None) -> dict[str, Any]:
+        """Trigger or validate wake-word activation and open the listening window."""
+        with self._lock:
+            if audio_bytes is not None:
+                res = self._detector.detect_audio(audio_bytes)
+            else:
+                res = self._detector.detect_text(phrase or self.settings.wake_phrases[0])
+
+            if res.detected:
+                if self.settings.barge_in_enabled and self._state == "speaking":
+                    self._interrupt_generation += 1
+                self._state = "listening"
+                self._last_wake_at = time.time()
+                self._follow_up_until = self._last_wake_at + self.settings.follow_up_window_seconds
+                self._emit("wake_detected", {"phrase": res.phrase, "score": res.score, "engine": res.engine})
+            return {
+                "detected": res.detected,
+                "phrase": res.phrase,
+                "score": res.score,
+                "engine": res.engine,
+                "state": self._state,
+                "follow_up_until": self._follow_up_until,
+            }
+
+    def interrupt(self) -> dict[str, Any]:
+        """Immediately stop ongoing voice speech synthesis/playback (voice barge-in)."""
+        with self._lock:
+            self._interrupt_generation += 1
+            prev_state = self._state
+            self._state = "listening"
+            self._follow_up_until = time.time() + self.settings.follow_up_window_seconds
+            self._emit(
+                "barge_in_interrupted",
+                {"previous_state": prev_state, "generation": self._interrupt_generation},
+            )
+            return {
+                "interrupted": True,
+                "previous_state": prev_state,
+                "state": self._state,
+                "generation": self._interrupt_generation,
+            }
+
+    def synthesize_speech(
+        self,
+        text: str,
+        *,
+        backend: str | None = None,
+        voice: str | None = None,
+        speed: float | None = None,
+        fallback_to_local: bool = True,
+    ) -> dict[str, Any]:
+        """Synthesize spoken audio cleanly via Piper or fallback offline WAV generator."""
+        target_backend = (backend or self.settings.tts_backend or "piper").strip()
+        if (
+            self._connectivity is not None
+            and self._connectivity.offline_only
+            and target_backend in _CLOUD_SPEECH_BACKENDS
+        ):
+            raise OfflineModeError(f"Cloud TTS backend '{target_backend}' is blocked in offline-only mode.")
+
+        with self._lock:
+            gen_before = self._interrupt_generation
+            self._state = "speaking"
+
+        chosen_voice = voice or self.settings.voice
+        chosen_speed = speed if speed is not None else self.settings.speed
+        used_backend = target_backend
+        audio_bytes = b""
+
+        try:
+            if TTSRegistry.contains(target_backend):
+                cls = TTSRegistry.get(target_backend)
+                adapter = cls(credentials=self._credentials)
+                audio_bytes = adapter.synthesize(text, voice=chosen_voice, speed=chosen_speed)
+            else:
+                raise RuntimeError(f"Unknown TTS backend: {target_backend}")
+        except RuntimeError:
+            if not fallback_to_local or target_backend == "local" or not TTSRegistry.contains("local"):
+                with self._lock:
+                    self._state = "idle"
+                raise
+            used_backend = "local"
+            audio_bytes = TTSRegistry.get("local")(credentials=self._credentials).synthesize(
+                text, voice=chosen_voice, speed=chosen_speed
+            )
+
+        with self._lock:
+            interrupted = self._interrupt_generation != gen_before
+            if not interrupted:
+                self._state = "follow_up" if self.settings.follow_up_window_seconds > 0 else "idle"
+                self._follow_up_until = time.time() + self.settings.follow_up_window_seconds
+
+        return {
+            "audio_base64": "" if interrupted else base64.b64encode(audio_bytes).decode("ascii"),
+            "byte_length": 0 if interrupted else len(audio_bytes),
+            "backend": used_backend,
+            "voice": chosen_voice,
+            "speed": chosen_speed,
+            "interrupted": interrupted,
+        }
+
+    def _queue_confirmation(self, intent: VoiceIntent) -> dict[str, Any]:
+        if self._approvals is not None:
+            req = self._approvals.request_approval(
+                action_type=f"voice:{intent.intent}",
+                description=intent.summary,
+                payload={"query": intent.query, "route": intent.route},
+                permission_key=f"voice:{intent.intent}:{int(time.time() * 1000)}",
+            )
+            approval_id = str(req["id"])
+        else:
+            approval_id = f"vconf_{int(time.time() * 1000)}"
+        self._pending_voice_actions[approval_id] = intent
+        if self._bus is not None:
+            self._bus.publish(
+                EventType.APPROVAL_REQUIRED,
+                {"request_id": approval_id, "source": "voice", "summary": intent.summary},
+            )
+        return {
+            "requires_confirmation": True,
+            "approval_id": approval_id,
+            "response": (
+                f"Confirmation required before proceeding ({intent.summary}). "
+                f"Say 'confirm {approval_id}' or approve in Jarvis."
+            ),
+        }
+
+    def confirm_action(self, approval_id: str = "", *, approved: bool = True) -> dict[str, Any]:
+        """Resolve a pending confirmation-gated voice command explicitly."""
+        with self._lock:
+            target_id = approval_id.strip()
+            if not target_id and self._pending_voice_actions:
+                target_id = next(reversed(self._pending_voice_actions))
+            intent = self._pending_voice_actions.pop(target_id, None)
+
+        if not target_id or intent is None:
+            return {"resolved": False, "response": "No matching pending voice confirmation was found."}
+
+        if self._approvals is not None:
+            self._approvals.resolve(target_id, approve=approved, notes="Resolved via voice command")
+
+        if not approved:
+            return {
+                "resolved": True,
+                "approved": False,
+                "approval_id": target_id,
+                "response": "Action cancelled.",
+            }
+
+        if intent.intent == "security_research_start":
+            return {
+                "resolved": True,
+                "approved": True,
+                "approval_id": target_id,
+                "intent": intent.intent,
+                "ui_action": {"type": "navigate", "route": "/security"},
+                "response": (
+                    "Confirmed. Opening Jarvis Security research workspace cleanly so an authorized "
+                    "target scope can run."
+                ),
+            }
+
+        return {
+            "resolved": True,
+            "approved": True,
+            "approval_id": target_id,
+            "intent": intent.intent,
+            "response": f"Confirmed: {intent.summary}",
+        }
+
+    def process_transcript(
+        self,
+        transcript: str,
+        *,
+        require_wake: bool = False,
+        speak: bool | None = None,
+    ) -> dict[str, Any]:
+        """Parse and safely execute or confirm a recognized voice command."""
+        raw = transcript.strip()
+        if not raw:
+            return {"ok": False, "ignored": True, "reason": "empty_transcript", "state": self._state}
+
+        with self._lock:
+            wake_res = self._detector.detect_text(raw)
+            follow_up_now = self.is_follow_up_active() or self._state in {"listening", "follow_up"}
+            if (
+                require_wake
+                and self.settings.wake_word_enabled
+                and not wake_res.detected
+                and not follow_up_now
+            ):
+                return {"ok": True, "ignored": True, "reason": "wake_word_required", "state": self._state}
+            if self.settings.barge_in_enabled and self._state == "speaking":
+                self._interrupt_generation += 1
+            self._state = "processing"
+            self._last_transcript = raw
+
+        intent = parse_voice_intent(raw, self.settings.wake_phrases)
+        ui_action: dict[str, Any] | None = None
+        data: dict[str, Any] = {}
+        response_text = ""
+
+        if intent.intent == "wake_ack":
+            response_text = "Listening. How can I help?"
+        elif intent.intent == "blocked_shell":
+            response_text = "Blocked: voice commands cannot run arbitrary shell instructions."
+        elif intent.intent == "confirm_action":
+            conf = self.confirm_action(intent.plugin_args.get("approval_id", ""), approved=True)
+            ui_action = conf.get("ui_action")
+            data = conf
+            response_text = str(conf.get("response") or "")
+        elif intent.intent == "deny_action":
+            conf = self.confirm_action(intent.plugin_args.get("approval_id", ""), approved=False)
+            data = conf
+            response_text = str(conf.get("response") or "")
+        elif intent.intent == "mode_offline":
+            if self._connectivity is not None:
+                data = self._connectivity.set_offline_only(True)
+            response_text = "Offline mode activated. Cloud requests are now disabled."
+        elif intent.intent == "mode_online":
+            if self._connectivity is not None:
+                data = self._connectivity.set_offline_only(False)
+            response_text = "Online mode enabled."
+        elif intent.intent == "switch_model":
+            if (
+                intent.model == "google/gemini-2.5-flash"
+                and self._connectivity
+                and self._connectivity.offline_only
+            ):
+                response_text = (
+                    "Cannot switch to cloud Gemini while strict offline-only mode is active. "
+                    "Say 'activate online mode' first."
+                )
+            else:
+                target_model = intent.model or "qwen3.5:2b"
+                if self._connectivity is not None:
+                    if target_model == "__fallback_local__":
+                        target_model = self._connectivity.status_snapshot().get(
+                            "fallback_model", "qwen3.5:2b"
+                        )
+                    data = self._connectivity.update_mode_settings(default_model=target_model)
+                response_text = f"Switched active model to {target_model}."
+        elif intent.intent == "security_findings":
+            ui_action = {"type": "navigate", "route": "/security"}
+            if self._security is not None:
+                summary = self._security.store.summary()
+                data = {"summary": summary}
+                response_text = (
+                    f"Jarvis Security has {summary['findings']} recorded finding(s) across "
+                    f"{summary['engagements']} engagement(s). Opening the Security dashboard."
+                )
+            else:
+                response_text = "Opening your Jarvis Security findings overview."
+        elif intent.intent == "read_notifications":
+            ui_action = {"type": "navigate", "route": "/notifications"}
+            if self._notifications is not None:
+                items = self._notifications.list_notifications(unread_only=True, limit=5)
+                data = {"notifications": items}
+                response_text = (
+                    f"You have {len(items)} unread notifications."
+                    if items
+                    else "You have no unread notifications."
+                )
+            else:
+                response_text = "Opening your notification center."
+        elif intent.intent == "run_plugin" and intent.plugin_id:
+            if self._plugins is not None:
+                res = self._plugins.execute(intent.plugin_id, intent.plugin_args, agent_id="voice_controller")
+                data = res
+                summary_json = json.dumps(res.get("result", {}), default=str)[:200]
+                response_text = f"Executed plugin {intent.plugin_id}: {summary_json}"
+            else:
+                response_text = f"Plugin '{intent.plugin_id}' requested."
+        elif intent.intent == "navigate":
+            ui_action = {"type": "navigate", "route": intent.route or "/"}
+            response_text = intent.summary
+        elif intent.requires_confirmation:
+            data = self._queue_confirmation(intent)
+            response_text = str(data["response"])
+        elif intent.intent == "coding_analysis":
+            if self._pipeline is not None:
+                res = self._pipeline.generate(
+                    [
+                        Message(
+                            role=Role.USER,
+                            content=f"Provide a safe high-level repository overview: {intent.query}",
+                        )
+                    ],
+                    task_type="coding",
+                )
+                response_text = str(res.get("content") or "")
+                data = {"model": res.get("model"), "engine": res.get("engine")}
+            else:
+                response_text = "Coding analysis request prepared."
+        else:
+            if self._pipeline is not None:
+                res = self._pipeline.generate(
+                    [Message(role=Role.USER, content=intent.query or raw)],
+                    task_type="voice",
+                )
+                response_text = str(res.get("content") or "")
+                data = {
+                    "model": res.get("model"),
+                    "engine": res.get("engine"),
+                    "fallback_used": bool(res.get("fallback_used", False)),
+                }
+            else:
+                response_text = f"Heard: {intent.query or raw}"
+
+        self._last_response = response_text
+        should_speak = self.settings.speak_responses if speak is None else bool(speak)
+        audio_payload: dict[str, Any] = {}
+        if should_speak and response_text:
+            try:
+                audio_payload = self.synthesize_speech(response_text, fallback_to_local=True)
+            except Exception as exc:  # noqa: BLE001
+                audio_payload = {"tts_error": str(exc)}
+
+        with self._lock:
+            self._state = "follow_up" if self.settings.follow_up_window_seconds > 0 else "idle"
+            self._follow_up_until = time.time() + self.settings.follow_up_window_seconds
+
+        self._emit("command_processed", {"intent": intent.intent, "sensitive": intent.sensitive})
+        return {
+            "ok": True,
+            "ignored": False,
+            "transcript": raw,
+            "intent": intent.intent,
+            "sensitive": intent.sensitive,
+            "requires_confirmation": intent.requires_confirmation,
+            "blocked_reason": intent.blocked_reason,
+            "ui_action": ui_action,
+            "response": response_text,
+            "data": data,
+            "audio": audio_payload,
+            "state": self._state,
+            "follow_up_active": self.is_follow_up_active(),
+        }
+
+    def process_audio(
+        self,
+        audio_bytes: bytes,
+        *,
+        stt_backend: str | None = None,
+        require_wake: bool = True,
+        speak: bool | None = None,
+    ) -> dict[str, Any]:
+        """Run offline STT transcription (with offline-only check) and execute the resulting intent."""
+        backend_key = (stt_backend or self.settings.stt_backend or "faster_whisper").strip()
+        if (
+            self._connectivity is not None
+            and self._connectivity.offline_only
+            and backend_key in _CLOUD_SPEECH_BACKENDS
+        ):
+            raise OfflineModeError(f"Cloud STT backend '{backend_key}' is blocked in offline-only mode.")
+
+        if require_wake and self.settings.wake_word_enabled and not self.is_follow_up_active():
+            if self._state != "listening":
+                wake_res = self._detector.detect_audio(audio_bytes)
+                if wake_res.detected:
+                    self._state = "listening"
+                    self._last_wake_at = time.time()
+                    self._follow_up_until = self._last_wake_at + self.settings.follow_up_window_seconds
+                    self._emit(
+                        "wake_detected",
+                        {"phrase": wake_res.phrase, "score": wake_res.score, "engine": wake_res.engine},
+                    )
+
+        if not SpeechRegistry.contains(backend_key):
+            raise RuntimeError(f"Unknown STT backend: {backend_key}")
+        stt = SpeechRegistry.get(backend_key)(credentials=self._credentials)
+        stt_out = stt.transcribe(audio_bytes)
+        text = str(stt_out.get("text") or "").strip()
+        cmd_res = self.process_transcript(text, require_wake=require_wake, speak=speak)
+        return {**cmd_res, "stt": stt_out}
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "state": self._state,
+                "follow_up_active": self.is_follow_up_active(),
+                "follow_up_until": self._follow_up_until,
+                "last_wake_at": self._last_wake_at,
+                "last_transcript": self._last_transcript,
+                "last_response": self._last_response,
+                "pending_confirmations": list(self._pending_voice_actions.keys()),
+                "settings": asdict(self.settings),
+                "readiness": offline_speech_readiness(self._home),
+            }

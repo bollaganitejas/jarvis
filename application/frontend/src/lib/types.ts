@@ -11,6 +11,7 @@ export interface TelemetryStats {
   estimated_savings_usd?: number;
   energy_joules?: number;
   energy_method?: string;
+  fallback_used?: boolean;
 }
 
 export interface ChatToolCall {
@@ -39,7 +40,114 @@ export interface ModelItem {
   supports_tools?: boolean;
   supports_vision?: boolean;
   ram_required_gb?: number;
+  offline_capable?: boolean;
+  installed_local?: boolean;
   tags?: string[];
+}
+
+export interface RuntimeStatus {
+  status: "online" | "offline" | "offline_only";
+  offline_only: boolean;
+  internet_reachable?: boolean;
+  auto_fallback_local?: boolean;
+  default_model?: string;
+  fallback_model?: string;
+  enabled_providers?: Record<string, boolean>;
+  task_routes?: Record<string, string>;
+  per_agent_models?: Record<string, string>;
+}
+
+export interface ProviderInfo {
+  id: string;
+  name: string;
+  local_only: boolean;
+  enabled: boolean;
+  has_credential: boolean;
+  offline_blocked: boolean;
+  auth_method: string;
+  auth_note: string;
+  usage?: { calls: number; tokens: number; cost_usd: number; models?: string[] };
+}
+
+export interface PluginItem {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  category: string;
+  offline_capable: boolean;
+  requires_internet: boolean;
+  permissions: string[];
+  required_capabilities: string[];
+  destructive: boolean;
+  requires_approval: boolean;
+  input_schema: Record<string, unknown>;
+  output_schema: Record<string, unknown>;
+  config_schema: Record<string, unknown>;
+  config: Record<string, unknown>;
+  source: string;
+  enabled: boolean;
+  available_now: boolean;
+  blocked_by_offline_mode: boolean;
+}
+
+export interface VoiceStatus {
+  state: string;
+  follow_up_active: boolean;
+  follow_up_until: number;
+  last_wake_at: number;
+  last_transcript: string;
+  last_response: string;
+  pending_confirmations: string[];
+  settings: {
+    wake_word_enabled: boolean;
+    wake_phrases: string[];
+    wake_sensitivity: number;
+    stt_backend: string;
+    tts_backend: string;
+    voice: string;
+    speed: number;
+    follow_up_window_seconds: number;
+    barge_in_enabled: boolean;
+    speak_responses: boolean;
+  };
+  readiness: {
+    openwakeword: { installed: boolean; phrases: string[] };
+    faster_whisper: { installed: boolean; registered: boolean };
+    piper: {
+      binary_found: boolean;
+      voices: string[];
+      ready: boolean;
+      registered: boolean;
+    };
+  };
+}
+
+export interface NotificationItem {
+  id: string;
+  event_type: string;
+  title: string;
+  message: string;
+  severity: string;
+  confidential: boolean;
+  read: boolean;
+  channels: Record<string, string>;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface NotificationSettings {
+  in_app_enabled: boolean;
+  desktop_enabled: boolean;
+  telegram_enabled: boolean;
+  telegram_chat_id: string;
+  email_enabled: boolean;
+  email_to: string;
+  smtp_host: string;
+  smtp_port: number;
+  smtp_user: string;
+  smtp_use_tls: boolean;
+  tts_announce: boolean;
 }
 
 export interface SystemInfo {
@@ -52,13 +160,19 @@ export interface SystemInfo {
   guardrail_mode: string;
   analytics_enabled: boolean;
   a2a_enabled: boolean;
+  offline_only?: boolean;
+  runtime_status?: RuntimeStatus;
   hardware: {
     platform: string;
     cpu_brand: string;
     cpu_cores: number;
     ram_gb: number;
+    ram_available_gb?: number | null;
+    memory_load_pct?: number | null;
     gpu_name: string | null;
     vram_gb: number;
+    gpu_vram_used_gb?: number | null;
+    gpu_utilization_pct?: number | null;
   };
   running_engines: string[];
   available_engines: string[];
@@ -139,6 +253,18 @@ export interface ManagedAgent {
   summary_memory: string;
 }
 
+export interface ScheduledTaskItem {
+  id: string;
+  name: string;
+  prompt: string;
+  schedule: string;
+  agent: string;
+  tools: string[];
+  next_run?: string;
+  last_run?: string;
+  enabled?: boolean;
+}
+
 export interface ApprovalAction {
   id: string;
   action_type: string;
@@ -206,4 +332,86 @@ export interface BusEventItem {
   event_type: string;
   payload: Record<string, unknown>;
   timestamp: number;
+}
+
+export interface SecurityProgram {
+  id: string;
+  name: string;
+  program_type: string;
+  authorized_by: string;
+  domains: string[];
+  cidr_ranges: string[];
+  repo_paths: string[];
+  excluded_targets: string[];
+  notes: string;
+  active: boolean;
+  created_at: string;
+}
+
+export interface SecurityEngagement {
+  id: string;
+  program_id: string;
+  domain: string;
+  target: string;
+  title: string;
+  status: string;
+  summary: string;
+  created_at: string;
+  finished_at: string;
+}
+
+export interface SecurityFinding {
+  id: string;
+  engagement_id: string;
+  program_id: string;
+  domain: string;
+  severity: string;
+  title: string;
+  description: string;
+  evidence: string;
+  target: string;
+  status: string;
+  remediation: string;
+  confidential: boolean;
+  created_at: string;
+}
+
+export interface SessionSummary {
+  session_id: string;
+  user_id: string;
+  display_name: string;
+  message_count: number;
+  channels: string[];
+  last_activity: number;
+}
+
+export interface SessionDetail {
+  session_id: string;
+  user_id: string;
+  messages: Array<{
+    id: string;
+    role: string;
+    content: string;
+    channel: string;
+    timestamp: number;
+  }>;
+  channels: string[];
+}
+
+export interface SkillItem {
+  name: string;
+  description: string;
+  capabilities: string[];
+  tools: string[];
+  source_format: string;
+}
+
+export interface SecurityReportItem {
+  id: string;
+  engagement_id: string;
+  program_id: string;
+  title: string;
+  format: string;
+  content: string;
+  created_at: string;
 }

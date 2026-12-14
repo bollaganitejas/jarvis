@@ -104,7 +104,10 @@ def test_rest_sse_auth_and_websocket_lifecycle(isolated_jarvis_env: Path) -> Non
         with TestClient(app) as client:
             # Exempt health & info respond without auth; protected /v1/models rejects missing token
             assert client.get("/health").status_code == 200
-            assert client.get("/v1/info").json()["a2a_enabled"] is True
+            info_payload = client.get("/v1/info").json()
+            assert info_payload["a2a_enabled"] is True
+            assert "cpu_cores" in info_payload["hardware"]
+            assert "ram_available_gb" in info_payload["hardware"]
             assert client.get("/v1/models").status_code == 401
             assert client.get("/v1/models", headers=headers).status_code == 200
 

@@ -1,13 +1,47 @@
 import { create } from "zustand";
 import { jarvisApi } from "./lib/api";
-import type { ApprovalAction, BusEventItem, ChatMessage, SystemInfo } from "./lib/types";
+import type {
+  ApprovalAction,
+  BusEventItem,
+  ChatMessage,
+  NotificationItem,
+  RuntimeStatus,
+  SystemInfo,
+  VoiceStatus,
+} from "./lib/types";
 import { repairToolCallJson } from "./lib/utils";
 
+const THEME_STORAGE_KEY = "jarvis.theme";
+
+function loadInitialTheme(): "dark" | "light" {
+  try {
+    const v = localStorage.getItem(THEME_STORAGE_KEY);
+    return v === "light" ? "light" : "dark";
+  } catch {
+    return "dark";
+  }
+}
+
+export function applyDocumentTheme(theme: "dark" | "light"): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  root.classList.remove("dark", "light");
+  root.classList.add(theme);
+  root.setAttribute("data-theme", theme);
+}
+
 interface AppState {
+  theme: "dark" | "light";
   systemInfo: SystemInfo | null;
   connected: boolean;
   selectedModel: string;
   selectedAgent: string;
+  taskType: string;
+  modelOverride: boolean;
+  runtimeStatus: RuntimeStatus | null;
+  voiceStatus: VoiceStatus | null;
+  unreadNotifications: number;
+  recentNotifications: NotificationItem[];
   sessionId: string;
   messages: ChatMessage[];
   streaming: boolean;
@@ -15,24 +49,50 @@ interface AppState {
   spotlightOpen: boolean;
   liveEvents: BusEventItem[];
   pendingApprovals: ApprovalAction[];
+  lastError: string | null;
+  micListening: boolean;
+  speakingNow: boolean;
+  activityOpen: boolean;
 
+  setTheme: (theme: "dark" | "light") => void;
+  toggleTheme: () => void;
   setSelectedModel: (model: string) => void;
   setSelectedAgent: (agent: string) => void;
+  setTaskType: (taskType: string) => void;
+  setModelOverride: (override: boolean) => void;
   setSpotlightOpen: (open: boolean) => void;
+  setMicListening: (listening: boolean) => void;
+  setSpeakingNow: (speaking: boolean) => void;
+  setActivityOpen: (open: boolean) => void;
+  clearError: () => void;
   clearMessages: () => void;
+  loadSession: (sessionId: string) => Promise<void>;
   pushLiveEvent: (ev: BusEventItem) => void;
   refreshInfo: () => Promise<void>;
+  refreshRuntimeStatus: (refreshProbe?: boolean) => Promise<void>;
+  toggleOfflineOnly: (offlineOnly: boolean) => Promise<void>;
+  refreshVoiceStatus: () => Promise<void>;
+  refreshNotifications: () => Promise<void>;
   refreshApprovals: () => Promise<void>;
   sendChatPrompt: (prompt: string, images?: string[]) => Promise<void>;
 }
 
 let abortCtrl: AbortController | null = null;
+const initialTheme = loadInitialTheme();
+applyDocumentTheme(initialTheme);
 
 export const useAppStore = create<AppState>((set, get) => ({
+  theme: initialTheme,
   systemInfo: null,
   connected: false,
   selectedModel: "qwen3.5:2b",
   selectedAgent: "simple",
+  taskType: "",
+  modelOverride: false,
+  runtimeStatus: null,
+  voiceStatus: null,
+  unreadNotifications: 0,
+  recentNotifications: [],
   sessionId: `web_${Math.random().toString(36).slice(2, 10)}`,
   messages: [],
   streaming: false,
@@ -40,18 +100,60 @@ export const useAppStore = create<AppState>((set, get) => ({
   spotlightOpen: false,
   liveEvents: [],
   pendingApprovals: [],
+  lastError: null,
+  micListening: false,
+  speakingNow: false,
+  activityOpen: false,
+
+  setTheme: (theme) => {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage failures cleanly
+    }
+    applyDocumentTheme(theme);
+    set({ theme });
+  },
+  toggleTheme: () => {
+    const next = get().theme === "dark" ? "light" : "dark";
+    get().setTheme(next);
+  },
 
   setSelectedModel: (selectedModel) => set({ selectedModel }),
   setSelectedAgent: (selectedAgent) => set({ selectedAgent }),
+  setTaskType: (taskType) => set({ taskType }),
+  setModelOverride: (modelOverride) => set({ modelOverride }),
   setSpotlightOpen: (spotlightOpen) => set({ spotlightOpen }),
+  setMicListening: (micListening) => set({ micListening }),
+  setSpeakingNow: (speakingNow) => set({ speakingNow }),
+  setActivityOpen: (activityOpen) => set({ activityOpen }),
+  clearError: () => set({ lastError: null }),
   clearMessages: () => {
     abortCtrl?.abort();
     set({
       messages: [],
       streaming: false,
       activeStreamToken: null,
+      lastError: null,
       sessionId: `web_${Math.random().toString(36).slice(2, 10)}`,
     });
+  },
+  loadSession: async (sessionId) => {
+    try {
+      const detail = await jarvisApi.getSession(sessionId);
+      set({
+        sessionId: detail.session_id,
+        messages: detail.messages.map((m) => ({
+          id: m.id,
+          role: m.role === "assistant" || m.role === "system" ? m.role : "user",
+          content: m.content,
+          timestamp: m.timestamp * 1000,
+        })),
+        lastError: null,
+      });
+    } catch (e) {
+      set({ lastError: e instanceof Error ? e.message : "Failed to load conversation" });
+    }
   },
 
   pushLiveEvent: (ev) =>
@@ -66,9 +168,49 @@ export const useAppStore = create<AppState>((set, get) => ({
         systemInfo: info,
         connected: true,
         selectedModel: get().selectedModel || info.default_model,
+        ...(info.runtime_status ? { runtimeStatus: info.runtime_status } : {}),
       });
     } catch {
       set({ connected: false });
+    }
+  },
+
+  refreshRuntimeStatus: async (refreshProbe = false) => {
+    try {
+      const runtimeStatus = await jarvisApi.runtimeStatus(refreshProbe);
+      set({ runtimeStatus });
+    } catch {
+      // Ignore if endpoint unavailable
+    }
+  },
+
+  toggleOfflineOnly: async (offlineOnly) => {
+    try {
+      const runtimeStatus = await jarvisApi.setRuntimeMode({ offline_only: offlineOnly });
+      set({ runtimeStatus });
+    } catch {
+      // Ignore transient error cleanly
+    }
+  },
+
+  refreshVoiceStatus: async () => {
+    try {
+      const voiceStatus = await jarvisApi.voiceStatus();
+      set({ voiceStatus });
+    } catch {
+      // Ignore when optional in mocks
+    }
+  },
+
+  refreshNotifications: async () => {
+    try {
+      const res = await jarvisApi.notifications(false, 25);
+      set({
+        recentNotifications: res.notifications,
+        unreadNotifications: res.unread_count,
+      });
+    } catch {
+      // Ignore when optional in mocks
     }
   },
 
@@ -110,6 +252,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       messages: [...history, asstMsg],
       streaming: true,
       activeStreamToken: streamToken,
+      lastError: null,
     });
 
     try {
@@ -118,6 +261,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           model: get().selectedModel,
           agent: get().selectedAgent,
           session_id: get().sessionId,
+          ...(get().taskType ? { task_type: get().taskType } : {}),
+          model_override: get().modelOverride,
           messages: history.map((m) => ({
             role: m.role,
             content: m.content,
@@ -135,7 +280,12 @@ export const useAppStore = create<AppState>((set, get) => ({
           },
           onToolCall: (rawTc) => {
             if (get().activeStreamToken !== streamToken) return;
-            const tc = rawTc as { id?: string; function?: { name?: string; arguments?: string }; name?: string; arguments?: string };
+            const tc = rawTc as {
+              id?: string;
+              function?: { name?: string; arguments?: string };
+              name?: string;
+              arguments?: string;
+            };
             const fnName = tc.function?.name ?? tc.name ?? "tool";
             const rawArgs = tc.function?.arguments ?? tc.arguments ?? "{}";
             const parsedArgs =
@@ -170,6 +320,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           onError: (msg) => {
             if (get().activeStreamToken !== streamToken) return;
             set((st) => ({
+              lastError: msg,
               messages: st.messages.map((m) =>
                 m.id === asstId ? { ...m, content: `Error: ${msg}` } : m
               ),
@@ -182,6 +333,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (get().activeStreamToken !== streamToken) return;
       const errMsg = err instanceof Error ? err.message : "Request failed";
       set((st) => ({
+        lastError: errMsg,
         messages: st.messages.map((m) =>
           m.id === asstId && !m.content ? { ...m, content: `Error: ${errMsg}` } : m
         ),

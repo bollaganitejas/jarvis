@@ -13,6 +13,19 @@ from jarvis.core.types import Message, ModelSpec, RoutingContext, StreamChunk
 from jarvis.db import LearningDatabase, ObservabilityDatabase
 from jarvis.engines.base import EngineConnectionError, InferenceEngine
 
+
+class OfflineModeError(EngineConnectionError):
+    """Raised when a cloud request is attempted while offline-only mode forbids fallback."""
+
+
+_SECURITY_RE = re.compile(
+    r"\b(vuln\w*|cve-\d+|owasp|sqli|xss|csrf|ssrf|rce|pentest|smart\s+contract|solidity|reentrancy|firmware|iot|iam\s+policy|audit\s+code|exploit)\b",
+    re.IGNORECASE,
+)
+_CLASSIFY_RE = re.compile(
+    r"\b(classify|categorize|label|triage|sentiment|intent|tag\s+this|yes\s+or\s+no)\b",
+    re.IGNORECASE,
+)
 _CODING_RE = re.compile(
     r"(```|\bdef\s+\w+|\bclass\s+\w+|\bimport\s+\w+|traceback|stack\s+trace|sql\b|regex|refactor)",
     re.IGNORECASE,
@@ -34,16 +47,22 @@ def analyze_query_complexity(query: str, *, history_len: int = 0) -> RoutingCont
     score = min(0.45, words / 180.0)
 
     query_class = "general"
-    if _CODING_RE.search(text):
+    if _SECURITY_RE.search(text):
+        query_class = "security_research"
+        score += 0.35
+    elif _CODING_RE.search(text):
         query_class = "coding"
         score += 0.3
     elif _RESEARCH_RE.search(text):
         query_class = "research"
         score += 0.3
-    if _REASONING_RE.search(text):
+    elif _CLASSIFY_RE.search(text) and words <= 40:
+        query_class = "classification"
+    reasoning_hits = _REASONING_RE.findall(text)
+    if reasoning_hits:
         if query_class == "general":
             query_class = "analysis"
-        score += 0.25
+        score += 0.55 if (len(reasoning_hits) >= 2 or words >= 10) else 0.25
 
     if history_len >= 6:
         score += 0.15
@@ -82,6 +101,76 @@ class RouterPolicy(ABC):
     ) -> None:
         """Record online reward feedback (`0.0`–`1.0`) for a chosen model."""
         _ = (model_id, reward, ctx)
+
+
+@RouterPolicyRegistry.register("task")
+class TaskRouterPolicy(RouterPolicy):
+    """Configurable local-first task & complexity router with offline-safe fallback (C, J.1)."""
+
+    policy_id = "task"
+
+    def __init__(
+        self,
+        *,
+        task_routes: dict[str, str] | None = None,
+        per_agent_models: dict[str, str] | None = None,
+        fallback_model: str = "qwen3.5:2b",
+        offline_only: bool = False,
+        online: bool = True,
+        enabled_providers: dict[str, bool] | None = None,
+    ) -> None:
+        self._task_routes = dict(task_routes or {})
+        self._per_agent = dict(per_agent_models or {})
+        self._fallback_model = fallback_model
+        self._offline_only = offline_only
+        self._online = online
+        self._enabled_providers = dict(enabled_providers or {})
+
+    def _provider_usable(self, spec: ModelSpec) -> bool:
+        if spec.engine != "cloud":
+            return self._enabled_providers.get(spec.engine, True)
+        if self._offline_only or not self._online:
+            return False
+        return self._enabled_providers.get(spec.provider.lower(), True)
+
+    def select(self, ctx: RoutingContext, candidates: Sequence[ModelSpec]) -> ModelSpec | None:
+        if not candidates:
+            return None
+        usable = [c for c in candidates if self._provider_usable(c)]
+        if not usable:
+            usable = [c for c in candidates if c.engine != "cloud"] or list(candidates)
+
+        by_id = {c.model_id: c for c in usable}
+        agent_key = str(ctx.metadata.get("agent") or "").strip()
+        if agent_key and agent_key in self._per_agent:
+            target = self._per_agent[agent_key]
+            if target in by_id:
+                return by_id[target]
+
+        task_key = str(ctx.metadata.get("task_type") or "").strip()
+        lookup_order = [
+            k
+            for k in (
+                task_key,
+                ctx.query_class,
+                "complex" if ctx.query_class == "analysis" else "",
+                ctx.complexity_tier,
+                "general",
+            )
+            if k
+        ]
+        for key in lookup_order:
+            desired = self._task_routes.get(key)
+            if desired and desired in by_id:
+                return by_id[desired]
+
+        if self._fallback_model in by_id:
+            return by_id[self._fallback_model]
+
+        locals_ = sorted([c for c in usable if c.engine != "cloud"], key=lambda c: c.parameter_count_b)
+        if ctx.complexity_tier == "complex" and not (self._offline_only or not self._online):
+            return usable[-1]
+        return locals_[0] if locals_ else usable[0]
 
 
 @RouterPolicyRegistry.register("heuristic")
@@ -239,19 +328,26 @@ class MultiEngine(InferenceEngine):
         *,
         policy: RouterPolicy | None = None,
         candidates: Sequence[ModelSpec] | None = None,
+        connectivity: Any = None,
     ) -> None:
         self._engines = engines
         self._policy = policy or HeuristicRouter()
         self._explicit_candidates = list(candidates) if candidates is not None else None
+        self._connectivity = connectivity
 
     def _candidates(self) -> list[ModelSpec]:
         if self._explicit_candidates is not None:
-            return self._explicit_candidates
-        specs = [
-            ModelRegistry.get(mid)
-            for mid in ModelRegistry.keys()
-            if ModelRegistry.get(mid).engine in self._engines
-        ]
+            specs = self._explicit_candidates
+        else:
+            specs = [
+                ModelRegistry.get(mid)
+                for mid in ModelRegistry.keys()
+                if ModelRegistry.get(mid).engine in self._engines
+            ]
+        if self._connectivity is not None:
+            specs = [
+                s for s in specs if s.engine != "cloud" or self._connectivity.is_cloud_allowed(s.provider)[0]
+            ]
         return specs
 
     def route(
@@ -260,12 +356,15 @@ class MultiEngine(InferenceEngine):
         *,
         model: str = "",
         prefer_local: bool = True,
+        task_type: str = "",
+        agent: str = "",
     ) -> tuple[InferenceEngine, str]:
-        if model and "/" in model and "cloud" in self._engines:
+        cloud_blocked = self._connectivity is not None and self._connectivity.offline_only
+        if model and "/" in model and "cloud" in self._engines and not cloud_blocked:
             return self._engines["cloud"], model
         if model and model in ModelRegistry:
             spec = ModelRegistry.get(model)
-            if spec.engine in self._engines:
+            if spec.engine in self._engines and not (cloud_blocked and spec.engine == "cloud"):
                 return self._engines[spec.engine], spec.model_id
 
         last_user = next(
@@ -274,12 +373,19 @@ class MultiEngine(InferenceEngine):
         )
         ctx = analyze_query_complexity(last_user, history_len=len(messages))
         ctx.prefer_local = prefer_local
+        if task_type:
+            ctx.metadata["task_type"] = task_type
+        if agent:
+            ctx.metadata["agent"] = agent
         chosen = self._policy.select(ctx, self._candidates())
         if chosen is not None and chosen.engine in self._engines:
             return self._engines[chosen.engine], chosen.model_id
 
+        for key, eng in self._engines.items():
+            if not (cloud_blocked and key == "cloud"):
+                return eng, (model if model and "/" not in model else "qwen3.5:2b")
         first_key = next(iter(self._engines))
-        return self._engines[first_key], model or "qwen3.5:2b"
+        return self._engines[first_key], "qwen3.5:2b"
 
     def generate(
         self,
@@ -363,6 +469,7 @@ class MultiEngine(InferenceEngine):
 
 def ensure_builtin_policies() -> None:
     """Ensure built-in routing policies are registered in `RouterPolicyRegistry`."""
+    RouterPolicyRegistry.register_value("task", TaskRouterPolicy)
     RouterPolicyRegistry.register_value("heuristic", HeuristicRouter)
     RouterPolicyRegistry.register_value("bandit", BanditRouterPolicy)
     RouterPolicyRegistry.register_value("trace_driven", TraceDrivenRouterPolicy)

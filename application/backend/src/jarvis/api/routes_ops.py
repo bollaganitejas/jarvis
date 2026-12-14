@@ -15,6 +15,8 @@ from jarvis.api.schemas import (
     CloudKeysUpdateRequest,
     DigestGenerateRequest,
     EvalRunRequest,
+    NotificationCreateRequest,
+    NotificationSettingsRequest,
     PersonalOptimizeRequest,
     SchedulerCreateRequest,
     SessionCheckpointRequest,
@@ -23,12 +25,16 @@ from jarvis.api.schemas import (
     SkillImportRequest,
     TraceFeedbackRequest,
     TTSRequest,
+    VoiceCommandRequest,
+    VoiceSettingsUpdateRequest,
+    VoiceWakeRequest,
 )
 from jarvis.channels import ChannelMessage
 from jarvis.core.container import RuntimeContainer
 from jarvis.core.registry import MinerRegistry, SpeechRegistry, TTSRegistry
+from jarvis.engines.routing import OfflineModeError
 from jarvis.security import build_data_boundary_report, verify_webhook_hmac
-from jarvis.speech import speech_health_summary
+from jarvis.speech import offline_speech_readiness, speech_health_summary
 
 
 def create_ops_router(container: RuntimeContainer) -> APIRouter:
@@ -301,13 +307,25 @@ def create_ops_router(container: RuntimeContainer) -> APIRouter:
 
     @router.get("/v1/speech/health")
     def speech_health() -> dict[str, Any]:
-        return speech_health_summary(container.credentials)
+        return {
+            **speech_health_summary(container.credentials),
+            "offline": offline_speech_readiness(container.home),
+        }
 
     @router.post("/v1/speech/stt")
     async def speech_stt(
         file: Annotated[UploadFile, File()],
-        backend: str = "openai_whisper",
+        backend: str = "faster_whisper",
     ) -> dict[str, Any]:
+        if (
+            container.connectivity is not None
+            and container.connectivity.offline_only
+            and backend in {"openai_whisper", "deepgram"}
+        ):
+            raise HTTPException(
+                status_code=503,
+                detail=f"Cloud STT backend '{backend}' is blocked in offline-only mode.",
+            )
         if not SpeechRegistry.contains(backend):
             raise HTTPException(status_code=404, detail=f"Unknown STT backend: {backend}")
         data = await file.read()
@@ -317,11 +335,22 @@ def create_ops_router(container: RuntimeContainer) -> APIRouter:
             return adapter.transcribe(data, filename=file.filename or "audio.wav")
         except PermissionError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @router.post("/v1/speech/tts")
     def speech_tts(req: TTSRequest) -> Response:
+        if (
+            container.connectivity is not None
+            and container.connectivity.offline_only
+            and req.backend in {"openai", "cartesia", "elevenlabs"}
+        ):
+            raise HTTPException(
+                status_code=503,
+                detail=f"Cloud TTS backend '{req.backend}' is blocked in offline-only mode.",
+            )
         if not TTSRegistry.contains(req.backend):
             raise HTTPException(status_code=404, detail=f"Unknown TTS backend: {req.backend}")
         cls = TTSRegistry.get(req.backend)
@@ -331,8 +360,71 @@ def create_ops_router(container: RuntimeContainer) -> APIRouter:
             return Response(content=audio, media_type="audio/wav")
         except PermissionError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @router.get("/v1/voice/status")
+    def voice_status() -> dict[str, Any]:
+        if container.voice_controller is None:
+            raise HTTPException(status_code=503, detail="Voice controller unavailable.")
+        return container.voice_controller.status()
+
+    @router.post("/v1/voice/wake")
+    def voice_wake(req: VoiceWakeRequest) -> dict[str, Any]:
+        if container.voice_controller is None:
+            raise HTTPException(status_code=503, detail="Voice controller unavailable.")
+        return container.voice_controller.wake(phrase=req.phrase)
+
+    @router.post("/v1/voice/interrupt")
+    def voice_interrupt() -> dict[str, Any]:
+        if container.voice_controller is None:
+            raise HTTPException(status_code=503, detail="Voice controller unavailable.")
+        return container.voice_controller.interrupt()
+
+    @router.post("/v1/voice/command")
+    def voice_command(req: VoiceCommandRequest) -> dict[str, Any]:
+        if container.voice_controller is None:
+            raise HTTPException(status_code=503, detail="Voice controller unavailable.")
+        try:
+            return container.voice_controller.process_transcript(
+                req.transcript,
+                require_wake=req.require_wake,
+                speak=req.speak,
+            )
+        except OfflineModeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @router.post("/v1/voice/audio")
+    async def voice_audio(
+        file: Annotated[UploadFile, File()],
+        stt_backend: str | None = None,
+        require_wake: bool = True,
+        speak: bool | None = None,
+    ) -> dict[str, Any]:
+        if container.voice_controller is None:
+            raise HTTPException(status_code=503, detail="Voice controller unavailable.")
+        data = await file.read()
+        try:
+            return container.voice_controller.process_audio(
+                data,
+                stt_backend=stt_backend,
+                require_wake=require_wake,
+                speak=speak,
+            )
+        except OfflineModeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @router.post("/v1/voice/settings")
+    def update_voice_settings(req: VoiceSettingsUpdateRequest) -> dict[str, Any]:
+        if container.voice_controller is None:
+            raise HTTPException(status_code=503, detail="Voice controller unavailable.")
+        return container.voice_controller.update_settings(
+            **{k: v for k, v in req.model_dump().items() if v is not None}
+        )
 
     # Security, Boundary Scan, Audit, Analytics & Updates --------------------
     @router.get("/v1/security/scan")
@@ -430,5 +522,62 @@ def create_ops_router(container: RuntimeContainer) -> APIRouter:
         )
         reply = container.channel_gateway.handle_inbound(msg)
         return {"ok": True, "channel": channel, "reply": reply}
+
+    # Notifications ----------------------------------------------------------
+    @router.get("/v1/notifications")
+    def list_notifications(unread_only: bool = False, limit: int = 50) -> dict[str, Any]:
+        if container.notification_service is None:
+            return {"notifications": [], "unread_count": 0}
+        items = container.notification_service.list_notifications(unread_only=unread_only, limit=limit)
+        return {
+            "notifications": items,
+            "unread_count": container.notification_service.unread_count(),
+        }
+
+    @router.get("/v1/notifications/settings")
+    def get_notification_settings() -> dict[str, Any]:
+        if container.notification_service is None:
+            raise HTTPException(status_code=503, detail="Notification service unavailable.")
+        return container.notification_service.get_settings()
+
+    @router.post("/v1/notifications/settings")
+    def update_notification_settings(req: NotificationSettingsRequest) -> dict[str, Any]:
+        if container.notification_service is None:
+            raise HTTPException(status_code=503, detail="Notification service unavailable.")
+        return container.notification_service.update_settings(
+            **{k: v for k, v in req.model_dump().items() if v is not None}
+        )
+
+    @router.post("/v1/notifications/read-all")
+    def mark_all_notifications_read() -> dict[str, Any]:
+        if container.notification_service is None:
+            raise HTTPException(status_code=503, detail="Notification service unavailable.")
+        marked = container.notification_service.mark_all_read()
+        return {"marked_read": marked, "unread_count": 0}
+
+    @router.post("/v1/notifications/{notification_id}/read")
+    def mark_notification_read(notification_id: str) -> dict[str, Any]:
+        if container.notification_service is None:
+            raise HTTPException(status_code=503, detail="Notification service unavailable.")
+        if not container.notification_service.mark_read(notification_id):
+            raise HTTPException(status_code=404, detail=f"Notification '{notification_id}' not found.")
+        return {
+            "id": notification_id,
+            "read": True,
+            "unread_count": container.notification_service.unread_count(),
+        }
+
+    @router.post("/v1/notifications/test", status_code=201)
+    def send_test_notification(req: NotificationCreateRequest) -> dict[str, Any]:
+        if container.notification_service is None:
+            raise HTTPException(status_code=503, detail="Notification service unavailable.")
+        return container.notification_service.notify(
+            req.event_type,
+            req.title,
+            req.message,
+            severity=req.severity,
+            confidential=req.confidential,
+            announce=req.announce,
+        )
 
     return router

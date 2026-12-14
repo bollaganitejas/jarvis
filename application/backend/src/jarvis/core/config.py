@@ -19,6 +19,33 @@ class IntelligenceConfig(BaseModel):
     default_model: str = "qwen3.5:2b"
     preferred_engine: str = "ollama"
     provider: str = "ollama"
+    offline_only: bool = False
+    auto_fallback_local: bool = True
+    fallback_model: str = "qwen3.5:2b"
+    enabled_providers: dict[str, bool] = Field(
+        default_factory=lambda: {
+            "ollama": True,
+            "google": True,
+            "anthropic": False,
+            "openai": True,
+            "openrouter": True,
+            "deepseek": False,
+            "minimax": False,
+            "nim": False,
+        }
+    )
+    per_agent_models: dict[str, str] = Field(default_factory=dict)
+    task_routes: dict[str, str] = Field(
+        default_factory=lambda: {
+            "general": "qwen3.5:2b",
+            "classification": "qwen3.5:2b",
+            "voice": "qwen3.5:2b",
+            "coding": "qwen3.5:4b",
+            "complex": "google/gemini-2.5-flash",
+            "research": "google/gemini-2.5-flash",
+            "security_research": "google/gemini-2.5-pro",
+        }
+    )
 
 
 class EngineConfig(BaseModel):
@@ -217,6 +244,11 @@ def _apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
         data.setdefault("intelligence", {})["preferred_engine"] = val
     if val := os.environ.get("JARVIS_DEFAULT_MODEL", "").strip():
         data.setdefault("intelligence", {})["default_model"] = val
+    if val := os.environ.get("JARVIS_OFFLINE_ONLY", "").strip().lower():
+        if val in {"1", "true", "yes", "on"}:
+            data.setdefault("intelligence", {})["offline_only"] = True
+        elif val in {"0", "false", "no", "off"}:
+            data.setdefault("intelligence", {})["offline_only"] = False
     if val := os.environ.get("JARVIS_NUM_CTX", "").strip():
         if val.isdigit():
             data.setdefault("engine", {})["num_ctx"] = int(val)

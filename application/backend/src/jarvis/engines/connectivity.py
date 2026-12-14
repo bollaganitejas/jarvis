@@ -1,0 +1,221 @@
+"""Local-first connectivity probe and persistent runtime mode/provider state."""
+
+from __future__ import annotations
+
+import json
+import socket
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from jarvis.core.config import JarvisConfig
+from jarvis.core.events import EventBus, EventType
+from jarvis.core.paths import get_jarvis_home
+
+
+def _default_internet_probe(timeout: float = 0.8) -> bool:
+    """Fast non-blocking DNS/TCP reachability check failing closed without throwing."""
+    try:
+        with socket.create_connection(("generativelanguage.googleapis.com", 443), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+class ConnectivityService:
+    """Tracks ONLINE/OFFLINE/OFFLINE_ONLY runtime state, provider toggles, and routing rules."""
+
+    def __init__(
+        self,
+        *,
+        config: JarvisConfig,
+        home: Path | None = None,
+        bus: EventBus | None = None,
+        probe_fn: Callable[[], bool] | None = None,
+    ) -> None:
+        self._lock = threading.RLock()
+        self._config = config
+        self._home = Path(home) if home is not None else get_jarvis_home(create=True)
+        self._state_path = self._home / "runtime_state.json"
+        self._bus = bus
+        self._probe_fn = probe_fn or _default_internet_probe
+        self._last_probe_at = 0.0
+        self._cached_online: bool | None = None
+        self._load_persisted_state()
+
+    def _load_persisted_state(self) -> None:
+        if not self._state_path.is_file():
+            return
+        try:
+            data = json.loads(self._state_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(data, dict):
+            return
+
+        intel = self._config.intelligence
+        if "offline_only" in data:
+            intel.offline_only = bool(data["offline_only"])
+        if "auto_fallback_local" in data:
+            intel.auto_fallback_local = bool(data["auto_fallback_local"])
+        if "default_model" in data and str(data["default_model"]).strip():
+            intel.default_model = str(data["default_model"]).strip()
+        if "fallback_model" in data and str(data["fallback_model"]).strip():
+            intel.fallback_model = str(data["fallback_model"]).strip()
+        if isinstance(data.get("enabled_providers"), dict):
+            intel.enabled_providers.update(
+                {str(k).lower(): bool(v) for k, v in data["enabled_providers"].items()}
+            )
+        if isinstance(data.get("task_routes"), dict):
+            intel.task_routes.update({str(k): str(v) for k, v in data["task_routes"].items()})
+        if isinstance(data.get("per_agent_models"), dict):
+            intel.per_agent_models.update({str(k): str(v) for k, v in data["per_agent_models"].items()})
+
+    def _persist(self) -> None:
+        intel = self._config.intelligence
+        payload = {
+            "offline_only": intel.offline_only,
+            "auto_fallback_local": intel.auto_fallback_local,
+            "default_model": intel.default_model,
+            "fallback_model": intel.fallback_model,
+            "enabled_providers": dict(intel.enabled_providers),
+            "task_routes": dict(intel.task_routes),
+            "per_agent_models": dict(intel.per_agent_models),
+        }
+        self._home.mkdir(parents=True, exist_ok=True)
+        self._state_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+
+    @property
+    def offline_only(self) -> bool:
+        with self._lock:
+            return bool(self._config.intelligence.offline_only)
+
+    def check_internet(self, *, force: bool = False) -> bool:
+        """Return False immediately in offline-only mode (never emits outbound probes when offline_only)."""
+        with self._lock:
+            if self._config.intelligence.offline_only:
+                self._cached_online = False
+                return False
+            now = time.monotonic()
+            if not force and self._cached_online is not None and (now - self._last_probe_at) < 15.0:
+                return self._cached_online
+            try:
+                ok = bool(self._probe_fn())
+            except Exception:  # noqa: BLE001
+                ok = False
+            self._cached_online = ok
+            self._last_probe_at = now
+            return ok
+
+    def effective_status(self, *, force_probe: bool = False) -> str:
+        """Return `'offline_only'`, `'online'`, or `'offline'`."""
+        if self.offline_only:
+            return "offline_only"
+        return "online" if self.check_internet(force=force_probe) else "offline"
+
+    def is_provider_enabled(self, provider: str) -> bool:
+        clean = provider.strip().lower()
+        if clean in {
+            "ollama",
+            "vllm",
+            "sglang",
+            "llamacpp",
+            "mlx",
+            "lmstudio",
+            "exo",
+            "nexa",
+            "uzu",
+            "local",
+        }:
+            return self._config.intelligence.enabled_providers.get(clean, True)
+        if self.offline_only:
+            return False
+        return bool(self._config.intelligence.enabled_providers.get(clean, False))
+
+    def is_cloud_allowed(self, provider: str, *, force_probe: bool = False) -> tuple[bool, str]:
+        if self.offline_only:
+            return False, "offline_only"
+        if not self.is_provider_enabled(provider):
+            return False, f"provider_disabled:{provider}"
+        if not self.check_internet(force=force_probe):
+            return False, "internet_unavailable"
+        return True, "ok"
+
+    def set_offline_only(self, offline_only: bool) -> dict[str, Any]:
+        with self._lock:
+            self._config.intelligence.offline_only = bool(offline_only)
+            if offline_only:
+                self._cached_online = False
+            self._persist()
+            snap = self.status_snapshot()
+        if self._bus is not None:
+            self._bus.publish(EventType.RUNTIME_MODE_CHANGED, snap)
+        return snap
+
+    def update_mode_settings(
+        self,
+        *,
+        offline_only: bool | None = None,
+        auto_fallback_local: bool | None = None,
+        default_model: str | None = None,
+        fallback_model: str | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            intel = self._config.intelligence
+            if offline_only is not None:
+                intel.offline_only = bool(offline_only)
+            if auto_fallback_local is not None:
+                intel.auto_fallback_local = bool(auto_fallback_local)
+            if default_model is not None and default_model.strip():
+                intel.default_model = default_model.strip()
+            if fallback_model is not None and fallback_model.strip():
+                intel.fallback_model = fallback_model.strip()
+            self._persist()
+            snap = self.status_snapshot()
+        if self._bus is not None:
+            self._bus.publish(EventType.RUNTIME_MODE_CHANGED, snap)
+        return snap
+
+    def set_provider_enabled(self, provider: str, enabled: bool) -> dict[str, bool]:
+        with self._lock:
+            key = provider.strip().lower()
+            self._config.intelligence.enabled_providers[key] = bool(enabled)
+            self._persist()
+            return dict(self._config.intelligence.enabled_providers)
+
+    def update_routing(
+        self,
+        *,
+        task_routes: dict[str, str] | None = None,
+        per_agent_models: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if task_routes is not None:
+                for k, v in task_routes.items():
+                    if v and str(v).strip():
+                        self._config.intelligence.task_routes[str(k)] = str(v).strip()
+            if per_agent_models is not None:
+                for k, v in per_agent_models.items():
+                    if str(v).strip():
+                        self._config.intelligence.per_agent_models[str(k)] = str(v).strip()
+                    else:
+                        self._config.intelligence.per_agent_models.pop(str(k), None)
+            self._persist()
+            return self.status_snapshot()
+
+    def status_snapshot(self, *, force_probe: bool = False) -> dict[str, Any]:
+        intel = self._config.intelligence
+        status = self.effective_status(force_probe=force_probe)
+        return {
+            "status": status,
+            "offline_only": bool(intel.offline_only),
+            "internet_reachable": False if intel.offline_only else (status == "online"),
+            "auto_fallback_local": bool(intel.auto_fallback_local),
+            "default_model": intel.default_model,
+            "fallback_model": intel.fallback_model,
+            "enabled_providers": dict(intel.enabled_providers),
+            "task_routes": dict(intel.task_routes),
+            "per_agent_models": dict(intel.per_agent_models),
+        }

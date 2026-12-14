@@ -16,7 +16,13 @@ from jarvis.core.config import JarvisConfig, load_config
 from jarvis.core.container import RuntimeContainer
 from jarvis.core.registry import AgentRegistry
 from jarvis.db import DatabaseManager
-from jarvis.engines import InferencePipeline, ensure_builtin_engines, register_builtin_models
+from jarvis.engines import (
+    ConnectivityService,
+    InferencePipeline,
+    TaskRouterPolicy,
+    ensure_builtin_engines,
+    register_builtin_models,
+)
 from jarvis.evals import EvalRunner
 from jarvis.learning import (
     LearningOrchestrator,
@@ -36,6 +42,9 @@ from jarvis.memory import (
 )
 from jarvis.mining import MiningSidecarManager, ensure_builtin_miners
 from jarvis.observability import TelemetryStore, TraceStore
+from jarvis.plugins import PluginManager, ensure_builtin_offline_plugins
+from jarvis.plugins.online_plugins import ensure_builtin_online_plugins
+from jarvis.plugins.security_plugins import ensure_builtin_security_plugins
 from jarvis.prompts import SystemPromptBuilder
 from jarvis.sandbox import SandboxRunner
 from jarvis.scheduler import SchedulerStore, TaskScheduler
@@ -48,9 +57,11 @@ from jarvis.security import (
     RateLimiter,
     RedactionMode,
 )
+from jarvis.security_research import SecurityResearchService
 from jarvis.services.analytics import AnalyticsService
+from jarvis.services.notifications import NotificationService
 from jarvis.skills import SkillManager
-from jarvis.speech import ensure_builtin_speech
+from jarvis.speech import VoiceController, ensure_builtin_speech
 from jarvis.tools import ToolExecutionContext, ToolExecutor, ensure_builtin_tools
 
 
@@ -59,6 +70,7 @@ def build_runtime(
     config: JarvisConfig | None = None,
     home: Path | None = None,
     engines: dict[str, Any] | None = None,
+    probe_fn: Any = None,
 ) -> RuntimeContainer:
     """Wire databases, security, engines, memory, tools, agents, channels, learning, evals & schedulers."""
     ensure_builtin_engines()
@@ -136,7 +148,21 @@ def build_runtime(
         context=tool_ctx,
     )
 
-    # Inference Pipeline
+    # Connectivity, Routing & Inference Pipeline
+    container.connectivity = ConnectivityService(
+        config=resolved_cfg,
+        home=container.home,
+        bus=container.bus,
+        probe_fn=probe_fn,
+    )
+    container.model_router = TaskRouterPolicy(
+        task_routes=resolved_cfg.intelligence.task_routes,
+        per_agent_models=resolved_cfg.intelligence.per_agent_models,
+        fallback_model=resolved_cfg.intelligence.fallback_model,
+        offline_only=resolved_cfg.intelligence.offline_only,
+        online=not resolved_cfg.intelligence.offline_only,
+        enabled_providers=resolved_cfg.intelligence.enabled_providers,
+    )
     container.pipeline = InferencePipeline(
         config=resolved_cfg,
         bus=container.bus,
@@ -144,6 +170,7 @@ def build_runtime(
         telemetry=container.telemetry_store,
         credentials=container.credentials,
         engines=engines,
+        connectivity=container.connectivity,
     )
 
     # Agent Factory shared across managed agents, schedulers, channels, chat & A2A
@@ -210,5 +237,58 @@ def build_runtime(
     )
     container.digest_store = _build_agent("morning_digest")
     container.analytics_service = AnalyticsService(home=container.home, config=resolved_cfg.analytics)
+    container.plugin_manager = PluginManager(
+        core_db=db_manager.core,
+        config=resolved_cfg,
+        home=container.home,
+        tool_executor=container.tool_executor,
+        approval_store=container.approval_store,
+        audit_logger=container.audit_logger,
+        bus=container.bus,
+        connectivity=container.connectivity,
+        hardware=container.hardware,
+        pipeline=container.pipeline,
+        memory_store=container.memory_store,
+        fact_store=container.fact_store,
+        credentials=container.credentials,
+    )
+    ensure_builtin_offline_plugins(container.plugin_manager)
+    ensure_builtin_online_plugins(container.plugin_manager)
+    container.notification_service = NotificationService(
+        core_db=db_manager.core,
+        home=container.home,
+        bus=container.bus,
+        connectivity=container.connectivity,
+        credentials=container.credentials,
+    )
+    cap_policy = next(
+        (v for v in vars(container.tool_executor).values() if isinstance(v, CapabilityPolicy)),
+        None,
+    )
+    container.security_research = SecurityResearchService(
+        home=container.home,
+        approval_store=container.approval_store,
+        audit_logger=container.audit_logger,
+        capability_policy=cap_policy,
+        bus=container.bus,
+        pipeline=container.pipeline,
+        tool_executor=container.tool_executor,
+        notification_service=container.notification_service,
+    )
+    container.register_cleanup(container.security_research.close)
+    container.plugin_manager._security_research = container.security_research
+    ensure_builtin_security_plugins(container.plugin_manager)
+    container.voice_controller = VoiceController(
+        home=container.home,
+        bus=container.bus,
+        connectivity=container.connectivity,
+        pipeline=container.pipeline,
+        approvals=container.approval_store,
+        credentials=container.credentials,
+        plugin_manager=container.plugin_manager,
+        notification_service=container.notification_service,
+        security_research=container.security_research,
+    )
+    container.notification_service.attach_voice_controller(container.voice_controller)
 
     return container
