@@ -929,3 +929,180 @@ export interface CollaborationRun {
     models_used?: string[];
   };
 }
+
+export type DigitalTwinNodeState =
+  | "healthy"
+  | "idle"
+  | "active"
+  | "waiting"
+  | "warning"
+  | "failed"
+  | "offline";
+
+export interface DigitalTwinSnapshot {
+  read_only: boolean;
+  captured_at: string;
+  ram_warning: boolean;
+  hardware: {
+    platform: string;
+    cpu: { brand: string; cores: number | null; threads: number; load_pct: number | null };
+    ram: { total_gb: number; used_gb: number | null; available_gb: number | null; load_pct: number | null };
+    gpu: {
+      available: boolean;
+      vendor: string | null;
+      name: string | null;
+      vram_total_gb: number;
+      vram_used_gb: number | null;
+      utilization_pct: number | null;
+      temperature_c: number | null;
+    };
+    disks: Array<{ drive: string; total_gb: number; used_gb: number; free_gb: number; used_pct: number }>;
+  };
+  network: { status: string; offline_only: boolean; internet_reachable?: boolean };
+  processes: {
+    relevant_count: number;
+    relevant: Array<{ pid: number; name: string; session: string; memory_kb: number; memory_mb: number }>;
+    top_ram: Array<{ pid: number; name: string; session: string; memory_kb: number; memory_mb: number }>;
+  };
+  ollama: {
+    running: boolean;
+    status: string;
+    host: string | null;
+    installed_count: number;
+    installed_models: string[];
+    loaded_models: string[];
+  };
+  models: {
+    default_model: string;
+    loaded_models: string[];
+    task_routes: Record<string, string>;
+    performance: Record<string, number>;
+  };
+  services: {
+    backend: { state: DigitalTwinNodeState; uptime_seconds: number };
+    frontend: { state: DigitalTwinNodeState; built: boolean };
+    database: { state: DigitalTwinNodeState; connected: boolean; stores: Record<string, unknown> };
+    voice: {
+      state: DigitalTwinNodeState;
+      engine_state: string;
+      voice: string;
+      stt_backend: string;
+      tts_backend: string;
+      voice_enabled: boolean;
+    };
+    plugins: {
+      state: DigitalTwinNodeState;
+      total: number;
+      enabled: number;
+      offline_count: number;
+      online_count: number;
+      error_count: number;
+    };
+  };
+  agents: {
+    managed_total: number;
+    managed_active: number;
+    specialists_total: number;
+    specialists_active: number;
+    error_count: number;
+    managed: Array<{ id: string; name: string; status: string; model: string; agent_type: string }>;
+    specialists: Array<{
+      id: string;
+      name: string;
+      category: string;
+      execution_status: string;
+      preferred_model: string;
+    }>;
+    recent_collaborations: Array<Record<string, unknown>>;
+  };
+  tasks: {
+    autonomous_total: number;
+    running: number;
+    waiting_for_approval: number;
+    failed: number;
+    scheduled_total: number;
+    pending_approvals: number;
+    unread_notifications: number;
+    items: Array<{
+      id: string;
+      goal: string;
+      status: string;
+      progress: number;
+      selected_agent: string;
+      selected_model: string;
+      updated_at: string;
+    }>;
+  };
+  architecture_map: {
+    nodes: Array<{ id: string; label: string; state: DigitalTwinNodeState; detail: string; metric: string }>;
+    edges: Array<{ from: string; to: string; state: DigitalTwinNodeState }>;
+    plugin_dependencies: Array<{
+      id: string;
+      name: string;
+      category: string;
+      enabled: boolean;
+      offline_capable: boolean;
+      requires_internet: boolean;
+      blocked_offline: boolean;
+      permissions: string[];
+      error_count: number;
+      state: DigitalTwinNodeState;
+    }>;
+  };
+  history: Array<{
+    timestamp: string;
+    cpu_load_pct: number | null;
+    memory_load_pct: number | null;
+    ram_used_gb: number | null;
+    ram_available_gb: number | null;
+    gpu_utilization_pct: number | null;
+    gpu_vram_used_gb: number | null;
+    gpu_temp_c: number | null;
+    active_tasks: number;
+    active_agents: number;
+    avg_latency_ms: number;
+  }>;
+  memory_diagnostics?: {
+    total_ram_gb: number;
+    available_ram_gb: number | null;
+    memory_load_pct: number | null;
+    backend_memory_mb: number;
+    frontend_memory_mb: number;
+    ollama_memory_mb: number;
+    active_workers: number;
+    active_agents: number;
+    ram_constrained: boolean;
+    low_ram_threshold_gb: number;
+  };
+}
+
+export interface ResearchSourceItem {
+  id: string;
+  title: string;
+  source_type: string;
+  url: string;
+  location: string;
+  retrieved_at: string;
+  excerpt: string;
+  verified: boolean;
+}
+
+export interface ResearchProjectItem {
+  id: string;
+  topic: string;
+  title: string;
+  status: string;
+  mode: "offline" | "online" | string;
+  plan: Array<{ id: string; title: string; question: string; status: string }>;
+  sources: ResearchSourceItem[];
+  facts: Array<{ claim: string; citations: string[]; source_title: string; confidence: string }>;
+  uncertain_claims: string[];
+  comparisons: Array<{ topic: string; agree: string; differences: string; sources: string[] }>;
+  report_markdown: string;
+  summary_text: string;
+  notes: string;
+  model_used: string;
+  error: string;
+  created_at: string;
+  updated_at: string;
+}

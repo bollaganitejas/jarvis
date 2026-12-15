@@ -14,7 +14,7 @@ from typing import Any
 from jarvis.core.config import JarvisConfig
 from jarvis.core.credentials import CredentialStore
 from jarvis.core.events import EventBus, EventType
-from jarvis.core.hardware import detect_hardware
+from jarvis.core.hardware import detect_hardware, detect_live_resources, effective_ollama_num_ctx
 from jarvis.core.types import HardwareInfo, Message, Role, StreamChunk, TelemetryRecord
 from jarvis.engines.base import EngineConnectionError, InferenceEngine, MissingCredentialError
 from jarvis.engines.catalog import SUPPORTED_CLOUD_PROVIDERS, get_engine_instance
@@ -136,7 +136,25 @@ class InferencePipeline:
         }
         self._response_cache: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
         self._cache_ttl_seconds = 300.0
-        self._cache_max_entries = 128
+        self._cache_max_entries = 32 if self._hardware.ram_gb <= 8.5 else 96
+
+    def clear_caches(self) -> int:
+        """Drop cached inference responses safely when releasing host RAM."""
+        with self._perf_lock:
+            n = len(self._response_cache)
+            self._response_cache.clear()
+        return n
+
+    def close(self) -> None:
+        """Close pooled engine HTTP clients and clear ephemeral response cache cleanly."""
+        self.clear_caches()
+        for eng in self._engines.values():
+            close_fn = getattr(eng, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def performance_snapshot(self) -> dict[str, Any]:
         """Return live inference/cache/latency performance counters cleanly."""
@@ -223,7 +241,8 @@ class InferencePipeline:
                 "ollama",
                 host=self._config.engine.host,
                 timeout_seconds=self._config.engine.timeout_seconds,
-                num_ctx=self._config.engine.num_ctx,
+                num_ctx=effective_ollama_num_ctx(self._config.engine.num_ctx, self._hardware),
+                keep_alive=getattr(self._config.engine, "keep_alive", "120s"),
             )
         else:
             eng = get_engine_instance(key)
@@ -639,6 +658,14 @@ class InferencePipeline:
         with self._local_guard.acquire_sync():
             self._local_guard.prepare_model(eng, model)
             run_kwargs = dict(call_kwargs)
+            live_mem = detect_live_resources(include_gpu=False)
+            run_kwargs.setdefault("keep_alive", getattr(self._config.engine, "keep_alive", "120s"))
+            run_kwargs.setdefault(
+                "num_ctx",
+                effective_ollama_num_ctx(
+                    self._config.engine.num_ctx, self._hardware, live_mem.get("ram_available_gb")
+                ),
+            )
             force_cpu, _ = self._local_guard.decide_compute_device()
             if force_cpu and "num_gpu" not in run_kwargs:
                 run_kwargs["num_gpu"] = 0
@@ -1224,6 +1251,14 @@ class InferencePipeline:
             async with self._local_guard.acquire_async():
                 self._local_guard.prepare_model(local_eng, local_model)
                 run_kwargs = dict(kwargs)
+                live_mem = detect_live_resources(include_gpu=False)
+                run_kwargs.setdefault("keep_alive", getattr(self._config.engine, "keep_alive", "120s"))
+                run_kwargs.setdefault(
+                    "num_ctx",
+                    effective_ollama_num_ctx(
+                        self._config.engine.num_ctx, self._hardware, live_mem.get("ram_available_gb")
+                    ),
+                )
                 force_cpu, _ = self._local_guard.decide_compute_device()
                 if force_cpu and "num_gpu" not in run_kwargs:
                     run_kwargs["num_gpu"] = 0

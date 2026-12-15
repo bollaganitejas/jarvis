@@ -15,6 +15,7 @@ from typing import Any
 
 from jarvis.agents.base import BaseAgent
 from jarvis.core.events import EventBus, EventType
+from jarvis.core.hardware import detect_live_resources
 from jarvis.core.registry import AgentRegistry
 from jarvis.core.types import AgentContext, AgentResult
 from jarvis.engines.cloud import resolve_cloud_provider
@@ -944,9 +945,11 @@ class SpecialistCoordinator:
         else:
             stages = self.select_collaboration_workflow(clean_goal, workflow=workflow)
 
-        # Protect local RAM/VRAM & API quotas by keeping concurrency tightly bounded (max 2)
+        # Protect local RAM/VRAM & API quotas by keeping concurrency tightly bounded (max 2, 1 when tight)
         offline_only = bool(getattr(self._config.intelligence, "offline_only", False))
-        eff_parallel = 1 if offline_only else max(1, min(2, int(max_parallel)))
+        avail_ram = detect_live_resources(include_gpu=False).get("ram_available_gb")
+        ram_tight = isinstance(avail_ram, (int, float)) and float(avail_ram) < 1.5
+        eff_parallel = 1 if (offline_only or ram_tight) else max(1, min(2, int(max_parallel)))
 
         shared_context: dict[str, Any] = {
             "goal": clean_goal,
@@ -1072,7 +1075,7 @@ class SpecialistCoordinator:
             if final_output and use_cache:
                 with self._lock:
                     self._project_cache[cache_key] = (time.monotonic(), final_output)
-                    while len(self._project_cache) > 64:
+                    while len(self._project_cache) > 24:
                         self._project_cache.popitem(last=False)
 
             perf = (

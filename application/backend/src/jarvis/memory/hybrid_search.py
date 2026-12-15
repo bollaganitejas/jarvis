@@ -41,26 +41,26 @@ class HybridSearch:
         include_thread_context: bool = False,
         chronological: bool = False,
     ) -> list[dict[str, Any]]:
-        where_clauses = ["deleted_at IS NULL"]
+        where_clauses = ["k.deleted_at IS NULL"]
         params: list[Any] = []
 
         if sources:
             placeholders = ",".join("?" for _ in sources)
-            where_clauses.append(f"source IN ({placeholders})")
+            where_clauses.append(f"k.source IN ({placeholders})")
             params.extend(sources)
         if doc_types:
             placeholders = ",".join("?" for _ in doc_types)
-            where_clauses.append(f"doc_type IN ({placeholders})")
+            where_clauses.append(f"k.doc_type IN ({placeholders})")
             params.extend(doc_types)
         if person:
-            where_clauses.append("(author LIKE ? OR participants LIKE ?)")
+            where_clauses.append("(k.author LIKE ? OR k.participants LIKE ?)")
             like = f"%{person}%"
             params.extend([like, like])
         if time_start:
-            where_clauses.append("timestamp >= ?")
+            where_clauses.append("k.timestamp >= ?")
             params.append(time_start)
         if time_end:
-            where_clauses.append("timestamp <= ?")
+            where_clauses.append("k.timestamp <= ?")
             params.append(time_end)
 
         where_sql = " AND ".join(where_clauses)
@@ -68,65 +68,91 @@ class HybridSearch:
         # Chronological schedule path for calendar/events without relying purely on keyword overlap
         if chronological:
             rows = self._db.fetchall(
-                f"SELECT * FROM knowledge_chunks WHERE {where_sql} ORDER BY timestamp ASC LIMIT ?",
+                f"SELECT k.* FROM knowledge_chunks k WHERE {where_sql} ORDER BY k.timestamp ASC LIMIT ?",
                 tuple([*params, limit]),
             )
             return [self._row_to_hit(r, score=1.0) for r in rows]
 
-        candidate_rows = self._db.fetchall(
-            f"SELECT * FROM knowledge_chunks WHERE {where_sql}",
-            tuple(params),
-        )
-        if not candidate_rows:
-            return []
-
-        by_id = {r["id"]: r for r in candidate_rows}
-
-        # 1. FTS5 BM25 leg (filtered against allowed candidate IDs)
+        # 1. FTS5 BM25 leg (bounded directly in SQL without loading entire table into RAM)
         tokens = re.findall(r"\w+", query)
         bm25_results: list[RetrievalResult] = []
+        leg_cap = max(limit * 4, 25)
         if tokens:
             fts_query = " OR ".join(f'"{t}"' for t in tokens)
             fts_rows = self._db.fetchall(
-                """
-                SELECT k.* FROM knowledge_fts f
+                f"""
+                SELECT k.id, k.content, k.source FROM knowledge_fts f
                 JOIN knowledge_chunks k ON k.rowid = f.rowid
-                WHERE knowledge_fts MATCH ? AND k.deleted_at IS NULL
+                WHERE knowledge_fts MATCH ? AND {where_sql}
                 ORDER BY rank LIMIT ?
                 """,
-                (fts_query, max(limit * 4, 25)),
+                tuple([fts_query, *params, leg_cap]),
             )
             for idx, r in enumerate(fts_rows):
-                if r["id"] in by_id:
-                    bm25_results.append(
-                        RetrievalResult(
-                            doc_id=r["id"],
-                            content=r["content"],
-                            score=1.0 / (1.0 + idx),
-                            source=r["source"],
-                        )
+                bm25_results.append(
+                    RetrievalResult(
+                        doc_id=r["id"],
+                        content=r["content"],
+                        score=1.0 / (1.0 + idx),
+                        source=r["source"],
                     )
-
-        # 2. Vector cosine similarity leg
-        q_vec = (self._embed_fn(query) if self._embed_fn else None) or _fallback_embed(query)
-        dense_scored: list[tuple[float, Any]] = []
-        for r in candidate_rows:
-            try:
-                c_vec = (
-                    json.loads(r["embedding_json"]) if r["embedding_json"] else _fallback_embed(r["content"])
                 )
-            except json.JSONDecodeError:
-                c_vec = _fallback_embed(r["content"])
-            sim = cosine_similarity(q_vec, c_vec)
-            dense_scored.append((sim, r))
+
+        # 2. Vector cosine similarity leg (streamed in small batches over bounded latest candidates)
+        q_vec = (self._embed_fn(query) if self._embed_fn else None) or _fallback_embed(query)
+        max_candidates = max(limit * 20, 250)
+        dense_scored: list[tuple[float, str, str, str]] = []
+        with self._db._lock:
+            cur = self._db._conn.execute(
+                f"""
+                SELECT k.id, k.source, k.content, k.embedding_json
+                FROM knowledge_chunks k
+                WHERE {where_sql}
+                ORDER BY k.created_at DESC
+                LIMIT ?
+                """,
+                tuple([*params, max_candidates]),
+            )
+            while True:
+                batch = cur.fetchmany(64)
+                if not batch:
+                    break
+                for r in batch:
+                    try:
+                        c_vec = (
+                            json.loads(r["embedding_json"])
+                            if r["embedding_json"]
+                            else _fallback_embed(r["content"])
+                        )
+                    except json.JSONDecodeError:
+                        c_vec = _fallback_embed(r["content"])
+                    sim = cosine_similarity(q_vec, c_vec)
+                    if sim > 0.05:
+                        dense_scored.append((sim, r["id"], r["source"], r["content"]))
+                if len(dense_scored) > leg_cap * 3:
+                    dense_scored.sort(key=lambda item: item[0], reverse=True)
+                    dense_scored = dense_scored[:leg_cap]
+
+        if not bm25_results and not dense_scored:
+            return []
+
         dense_scored.sort(key=lambda item: item[0], reverse=True)
         dense_results = [
-            RetrievalResult(doc_id=r["id"], content=r["content"], score=sim, source=r["source"])
-            for sim, r in dense_scored[: max(limit * 4, 25)]
-            if sim > 0.05
+            RetrievalResult(doc_id=doc_id, content=content, score=sim, source=source)
+            for sim, doc_id, source, content in dense_scored[:leg_cap]
         ]
 
         fused = reciprocal_rank_fusion([bm25_results, dense_results])[:limit]
+        if not fused:
+            return []
+        top_ids = [res.doc_id for res in fused]
+        id_placeholders = ",".join("?" for _ in top_ids)
+        full_rows = self._db.fetchall(
+            f"SELECT * FROM knowledge_chunks WHERE id IN ({id_placeholders})",
+            tuple(top_ids),
+        )
+        by_id = {r["id"]: r for r in full_rows}
+
         hits: list[dict[str, Any]] = []
         for res in fused:
             row = by_id.get(res.doc_id)

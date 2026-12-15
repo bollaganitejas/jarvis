@@ -188,6 +188,29 @@ CREATE TABLE IF NOT EXISTS indexed_directories (
     last_indexed_at TEXT NOT NULL DEFAULT '',
     last_status     TEXT NOT NULL DEFAULT 'pending'
 );
+
+-- Prompt 13 (Research Department): Saved research projects, plans, citations & reports
+CREATE TABLE IF NOT EXISTS research_projects (
+    id                    TEXT PRIMARY KEY,
+    topic                 TEXT NOT NULL,
+    title                 TEXT NOT NULL,
+    status                TEXT NOT NULL DEFAULT 'planned',
+    mode                  TEXT NOT NULL DEFAULT 'offline',
+    plan_json             TEXT NOT NULL DEFAULT '[]',
+    sources_json          TEXT NOT NULL DEFAULT '[]',
+    facts_json            TEXT NOT NULL DEFAULT '[]',
+    uncertain_claims_json TEXT NOT NULL DEFAULT '[]',
+    comparison_json       TEXT NOT NULL DEFAULT '[]',
+    report_markdown       TEXT NOT NULL DEFAULT '',
+    summary_text          TEXT NOT NULL DEFAULT '',
+    notes                 TEXT NOT NULL DEFAULT '',
+    model_used            TEXT NOT NULL DEFAULT '',
+    error                 TEXT NOT NULL DEFAULT '',
+    created_at            TEXT NOT NULL,
+    updated_at            TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_rp_updated ON research_projects(updated_at DESC);
 """
 
 

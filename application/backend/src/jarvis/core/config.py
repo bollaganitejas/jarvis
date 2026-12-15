@@ -149,7 +149,10 @@ class EngineConfig(BaseModel):
     default: str = "ollama"
     host: str = "http://127.0.0.1:11434"
     timeout_seconds: float = 120.0
-    num_ctx: int = 16384
+    num_ctx: int = 4096
+    keep_alive: str = "120s"
+    idle_unload_seconds: float = 120.0
+    low_ram_threshold_gb: float = 1.1
     max_concurrent_local: int = 1
     single_large_model_guard: bool = True
     allow_cpu_fallback: bool = True
@@ -352,6 +355,13 @@ def _apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
     if val := os.environ.get("JARVIS_NUM_CTX", "").strip():
         if val.isdigit():
             data.setdefault("engine", {})["num_ctx"] = int(val)
+    if val := os.environ.get("JARVIS_OLLAMA_KEEP_ALIVE", "").strip():
+        data.setdefault("engine", {})["keep_alive"] = val
+    if val := os.environ.get("JARVIS_LOW_RAM_THRESHOLD_GB", "").strip():
+        try:
+            data.setdefault("engine", {})["low_ram_threshold_gb"] = float(val)
+        except ValueError:
+            pass
     if val := os.environ.get("JARVIS_HOST", "").strip():
         data.setdefault("server", {})["host"] = val
     if val := os.environ.get("JARVIS_PORT", "").strip():
@@ -436,6 +446,7 @@ def generate_minimal_toml(
     chosen_engine = engine or recommend_engine(info)
     chosen_model = recommend_model(info, chosen_engine) or "qwen2.5:3b"
     chosen_host = host or "http://127.0.0.1:11434"
+    rec_ctx = 2048 if info.ram_gb <= 8.5 else 4096
     return (
         f"[intelligence]\n"
         f'default_model = "{chosen_model}"\n'
@@ -444,7 +455,8 @@ def generate_minimal_toml(
         f"[engine]\n"
         f'default = "{chosen_engine}"\n'
         f'host = "{chosen_host}"\n'
-        f"num_ctx = 16384\n\n"
+        f"num_ctx = {rec_ctx}\n"
+        f'keep_alive = "120s"\n\n'
         f"[security]\n"
         f'profile = "personal"\n'
         f'guardrail_mode = "redact"\n'

@@ -69,6 +69,8 @@ class RuntimeContainer:
         self.notification_service: Any = None
         self.proactive_service: Any = None
         self.diagnostics_service: Any = None
+        self.digital_twin: Any = None
+        self.research_service: Any = None
         self.security_research: Any = None
         self.pipeline: Any = None
         self.agent_manager: Any = None

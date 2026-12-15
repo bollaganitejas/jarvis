@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 from collections.abc import AsyncIterator, Sequence
+from contextlib import nullcontext
 from typing import Any
 
 import httpx
@@ -85,7 +87,8 @@ class OllamaEngine(InferenceEngine):
         *,
         host: str | None = None,
         timeout_seconds: float = 120.0,
-        num_ctx: int = 16384,
+        num_ctx: int = 4096,
+        keep_alive: str | int = "120s",
         transport: httpx.BaseTransport | None = None,
         async_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
@@ -93,11 +96,32 @@ class OllamaEngine(InferenceEngine):
         self._host = resolved.rstrip("/")
         self._timeout = timeout_seconds
         self._num_ctx = num_ctx
+        self._keep_alive = keep_alive
         self._transport = transport
         self._async_transport = async_transport
+        self._client_lock = threading.Lock()
+        self._pooled_client: httpx.Client | None = None
 
-    def _client(self) -> httpx.Client:
-        return httpx.Client(base_url=self._host, timeout=self._timeout, transport=self._transport)
+    def close(self) -> None:
+        with self._client_lock:
+            if self._pooled_client is not None:
+                try:
+                    self._pooled_client.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._pooled_client = None
+
+    def _client_ctx(self):
+        if self._transport is not None:
+            return httpx.Client(base_url=self._host, timeout=self._timeout, transport=self._transport)
+        with self._client_lock:
+            if self._pooled_client is None or self._pooled_client.is_closed:
+                self._pooled_client = httpx.Client(
+                    base_url=self._host,
+                    timeout=self._timeout,
+                    limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
+                )
+            return nullcontext(self._pooled_client)
 
     def _build_chat_body(
         self,
@@ -124,8 +148,11 @@ class OllamaEngine(InferenceEngine):
             "stream": stream,
             "options": options,
         }
-        if kwargs.get("keep_alive") is not None:
-            body["keep_alive"] = kwargs["keep_alive"]
+        resolved_keep_alive = (
+            kwargs.get("keep_alive") if kwargs.get("keep_alive") is not None else self._keep_alive
+        )
+        if resolved_keep_alive is not None and str(resolved_keep_alive) != "":
+            body["keep_alive"] = resolved_keep_alive
         if "think" in kwargs and kwargs["think"] is not None:
             body["think"] = bool(kwargs["think"])
         elif "qwen3" in model.lower():
@@ -156,7 +183,7 @@ class OllamaEngine(InferenceEngine):
 
         req_timeout = float(kwargs.get("timeout_seconds") or self._timeout)
         try:
-            with self._client() as client:
+            with self._client_ctx() as client:
                 resp = client.post("/api/chat", json=body, timeout=req_timeout)
         except httpx.TimeoutException as exc:
             raise EngineConnectionError(
@@ -260,7 +287,7 @@ class OllamaEngine(InferenceEngine):
 
     def list_models(self) -> list[str]:
         try:
-            with self._client() as client:
+            with self._client_ctx() as client:
                 resp = client.get("/api/tags", timeout=self._probe_timeout(5.0))
                 if resp.status_code >= 400:
                     return []
@@ -302,7 +329,7 @@ class OllamaEngine(InferenceEngine):
 
     def delete_model(self, model_name: str) -> bool:
         try:
-            with self._client() as client:
+            with self._client_ctx() as client:
                 resp = client.request("DELETE", "/api/delete", json={"name": model_name})
                 return resp.status_code < 400
         except httpx.HTTPError:
@@ -310,7 +337,7 @@ class OllamaEngine(InferenceEngine):
 
     def embed(self, text: str, *, model: str = "nomic-embed-text") -> list[float] | None:
         try:
-            with self._client() as client:
+            with self._client_ctx() as client:
                 resp = client.post("/api/embed", json={"model": model, "input": text}, timeout=10.0)
                 if resp.status_code >= 400:
                     return None
@@ -325,7 +352,7 @@ class OllamaEngine(InferenceEngine):
     def running_models(self) -> list[dict[str, Any]]:
         """Query `/api/ps` returning local models currently pinned in RAM/VRAM."""
         try:
-            with self._client() as client:
+            with self._client_ctx() as client:
                 resp = client.get("/api/ps", timeout=self._probe_timeout(1.5))
                 if resp.status_code >= 400:
                     return []
@@ -340,7 +367,7 @@ class OllamaEngine(InferenceEngine):
         if not model_name:
             return False
         try:
-            with self._client() as client:
+            with self._client_ctx() as client:
                 resp = client.post(
                     "/api/chat",
                     json={"model": model_name, "messages": [], "keep_alive": 0},
@@ -352,7 +379,7 @@ class OllamaEngine(InferenceEngine):
 
     def health(self) -> bool:
         try:
-            with self._client() as client:
+            with self._client_ctx() as client:
                 resp = client.get("/api/tags", timeout=self._probe_timeout(2.0))
                 return resp.status_code == 200
         except httpx.HTTPError:

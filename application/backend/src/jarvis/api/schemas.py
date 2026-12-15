@@ -592,3 +592,24 @@ class CollaborateRequest(BaseModel):
     agent_ids: list[str] | None = None
     max_parallel: int = Field(default=2, ge=1, le=2)
     use_cache: bool = True
+
+
+class ResearchProjectCreateRequest(BaseModel):
+    topic: str = Field(..., min_length=1)
+    title: str = ""
+    notes: str = ""
+    web_urls: list[str] = Field(default_factory=list)
+    local_paths: list[str] = Field(default_factory=list)
+    use_web: bool = True
+    run_now: bool = True
+
+
+class ResearchProjectNotesRequest(BaseModel):
+    title: str | None = None
+    notes: str | None = None
+
+
+class ResearchProjectRunRequest(BaseModel):
+    web_urls: list[str] = Field(default_factory=list)
+    local_paths: list[str] = Field(default_factory=list)
+    use_web: bool = True

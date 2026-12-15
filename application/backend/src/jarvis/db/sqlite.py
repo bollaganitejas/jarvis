@@ -84,4 +84,9 @@ class ManagedSQLiteStore:
 
     def close(self) -> None:
         with self._lock:
+            if self._db_path != ":memory:":
+                try:
+                    self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                except sqlite3.Error:
+                    pass
             self._conn.close()

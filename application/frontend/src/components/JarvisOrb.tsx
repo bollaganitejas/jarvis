@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+
 export type OrbState =
   | "idle"
   | "listening"
@@ -112,7 +114,18 @@ export function JarvisOrb({
   compact?: boolean;
 }) {
   const cfg = ORB_PALETTE[state];
-  const fastSpin = state === "processing" || state === "executing";
+  const [visible, setVisible] = useState(
+    () => typeof document === "undefined" || document.visibilityState !== "hidden"
+  );
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVis = () => setVisible(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
+
+  const animateActive = visible && state !== "offline";
+  const fastSpin = animateActive && (state === "processing" || state === "executing");
   const ringOpacity = state === "offline" ? 0.35 : 0.92;
   const sizeCls = compact ? "h-40 w-40" : "h-52 w-52 sm:h-60 sm:w-60";
 
@@ -130,11 +143,11 @@ export function JarvisOrb({
         className={`group relative flex items-center justify-center rounded-full focus:outline-none ${sizeCls}`}
       >
         <div
-          className="absolute inset-4 rounded-full transition-all duration-500 blur-2xl"
-          style={{ background: cfg.glow }}
+          className="absolute inset-6 rounded-full transition-colors duration-300"
+          style={{ background: `radial-gradient(circle, ${cfg.glow} 0%, transparent 70%)` }}
         />
 
-        <svg viewBox="0 0 240 240" className="relative h-full w-full drop-shadow-xl">
+        <svg viewBox="0 0 240 240" className="relative h-full w-full">
           <defs>
             <radialGradient id="jarvis-core-grad" cx="50%" cy="50%" r="50%">
               <stop offset="0%" stopColor={cfg.primary} stopOpacity="0.92" />
@@ -144,7 +157,10 @@ export function JarvisOrb({
           </defs>
 
           {/* Outer segmented telemetry ring */}
-          <g className={fastSpin ? "jarvis-ring-fast" : "jarvis-ring-cw"} opacity={ringOpacity}>
+          <g
+            className={fastSpin ? "jarvis-ring-fast" : animateActive ? "jarvis-ring-cw" : ""}
+            opacity={ringOpacity}
+          >
             <circle
               cx="120"
               cy="120"
@@ -168,7 +184,7 @@ export function JarvisOrb({
           </g>
 
           {/* Inner counter-rotating arc */}
-          <g className="jarvis-ring-ccw" opacity={ringOpacity}>
+          <g className={animateActive ? "jarvis-ring-ccw" : ""} opacity={ringOpacity}>
             <circle
               cx="120"
               cy="120"
@@ -192,7 +208,7 @@ export function JarvisOrb({
           </g>
 
           {/* Core arc reactor pulse */}
-          <g className={state === "offline" ? "" : "jarvis-orb-breathe"}>
+          <g className={animateActive ? "jarvis-orb-breathe" : ""}>
             <circle cx="120" cy="120" r="54" fill="url(#jarvis-core-grad)" />
             <circle
               cx="120"

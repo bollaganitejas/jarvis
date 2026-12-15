@@ -138,13 +138,26 @@ _CODE_EXTENSIONS = frozenset(
 )
 
 
-def extract_text_from_file(path: Path) -> tuple[str, str]:
-    """Extract readable text and `doc_type` from PDF, DOCX, Markdown, HTML, CSV, JSON, or code."""
+def extract_text_from_file(
+    path: Path,
+    *,
+    max_pages: int = 150,
+    max_chars: int = 250_000,
+) -> tuple[str, str]:
+    """Extract readable text and `doc_type` with safe page & character bounds for 8 GB hosts."""
     suffix = path.suffix.lower()
     if suffix == ".pdf":
         reader = PdfReader(str(path))
-        pages = [page.extract_text() or "" for page in reader.pages]
-        return "\n\n".join(p for p in pages if p.strip()), "pdf"
+        pages: list[str] = []
+        total_len = 0
+        for page in reader.pages[:max_pages]:
+            txt = page.extract_text() or ""
+            if txt.strip():
+                pages.append(txt)
+                total_len += len(txt)
+                if total_len >= max_chars:
+                    break
+        return ("\n\n".join(pages))[:max_chars], "pdf"
 
     if suffix == ".docx":
         try:
@@ -167,7 +180,7 @@ def extract_text_from_file(path: Path) -> tuple[str, str]:
         except (zipfile.BadZipFile, ET.ParseError, OSError):
             return "", "docx"
 
-    raw = path.read_text(encoding="utf-8", errors="replace")
+    raw = path.read_text(encoding="utf-8", errors="replace")[:max_chars]
     if suffix in {".html", ".htm"}:
         stripped = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", raw, flags=re.IGNORECASE | re.DOTALL)
         stripped = re.sub(r"<[^>]+>", " ", stripped)

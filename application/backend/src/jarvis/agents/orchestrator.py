@@ -1192,6 +1192,7 @@ class AutonomousTaskOrchestrator:
     def _release_execution_slot(self, task_id: str) -> None:
         with self._cond:
             self._active_task_ids.discard(task_id)
+            self._cancel_requested.discard(task_id)
             self._cond.notify_all()
 
     def _is_cancelled_or_halted(self, task_id: str) -> bool:

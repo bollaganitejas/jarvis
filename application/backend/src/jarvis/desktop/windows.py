@@ -443,9 +443,20 @@ def _windows_window_action(hwnd: int, action: str) -> dict[str, Any]:
     return {"hwnd": hwnd, "action": act, "applied": True}
 
 
-def _windows_list_processes() -> list[dict[str, Any]]:
+_PROC_CACHE_LOCK = threading.Lock()
+_PROC_CACHE: tuple[float, list[dict[str, Any]]] = (0.0, [])
+_DISK_CACHE_LOCK = threading.Lock()
+_DISK_CACHE: tuple[float, list[dict[str, Any]]] = (0.0, [])
+
+
+def _windows_list_processes(*, force_refresh: bool = False) -> list[dict[str, Any]]:
     if platform.system().lower() != "windows":
         return [{"name": "python", "pid": os.getpid(), "session": "Console", "memory_kb": 0}]
+    now = time.monotonic()
+    with _PROC_CACHE_LOCK:
+        cached_at, cached_rows = _PROC_CACHE
+        if not force_refresh and cached_at > 0 and (now - cached_at) < 2.5 and cached_rows:
+            return [dict(r) for r in cached_rows]
     try:
         kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
         TH32CS_SNAPPROCESS = 0x00000002
@@ -465,11 +476,38 @@ def _windows_list_processes() -> list[dict[str, Any]]:
                 ("szExeFile", ctypes.c_wchar * 260),
             ]
 
+        class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                ("cb", ctypes.c_uint32),
+                ("PageFaultCount", ctypes.c_uint32),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
         kernel32.CreateToolhelp32Snapshot.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
         kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
         kernel32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PROCESSENTRY32W)]
         kernel32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PROCESSENTRY32W)]
         kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        get_mem_info = getattr(kernel32, "K32GetProcessMemoryInfo", None)
+        if get_mem_info is not None:
+            get_mem_info.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(_PROCESS_MEMORY_COUNTERS),
+                ctypes.c_uint32,
+            ]
+            get_mem_info.restype = ctypes.c_int
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        PROCESS_VM_READ = 0x0010
 
         snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
         if snap and snap != INVALID_HANDLE_VALUE:
@@ -479,17 +517,35 @@ def _windows_list_processes() -> list[dict[str, Any]]:
                 procs: list[dict[str, Any]] = []
                 if kernel32.Process32FirstW(snap, ctypes.byref(entry)):
                     while True:
+                        pid = int(entry.th32ProcessID)
+                        mem_kb = 0
+                        if get_mem_info is not None and pid > 4:
+                            hproc = kernel32.OpenProcess(
+                                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, False, pid
+                            )
+                            if not hproc:
+                                hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+                            if hproc:
+                                try:
+                                    pmc = _PROCESS_MEMORY_COUNTERS()
+                                    pmc.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS)
+                                    if get_mem_info(hproc, ctypes.byref(pmc), pmc.cb):
+                                        mem_kb = int(pmc.WorkingSetSize // 1024)
+                                finally:
+                                    kernel32.CloseHandle(hproc)
                         procs.append(
                             {
                                 "name": entry.szExeFile,
-                                "pid": int(entry.th32ProcessID),
+                                "pid": pid,
                                 "session": "Win32",
-                                "memory_kb": 0,
+                                "memory_kb": mem_kb,
                             }
                         )
                         if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
                             break
                 if procs:
+                    with _PROC_CACHE_LOCK:
+                        globals()["_PROC_CACHE"] = (time.monotonic(), [dict(r) for r in procs])
                     return procs
             finally:
                 kernel32.CloseHandle(snap)
@@ -519,6 +575,8 @@ def _windows_list_processes() -> list[dict[str, Any]]:
             digits = "".join(ch for ch in mem_s if ch.isdigit())
             mem_kb = int(digits) if digits else 0
             out.append({"name": name.strip(), "pid": pid, "session": sess.strip(), "memory_kb": mem_kb})
+        with _PROC_CACHE_LOCK:
+            globals()["_PROC_CACHE"] = (time.monotonic(), [dict(r) for r in out])
         return out
     except (subprocess.TimeoutExpired, OSError):
         return [{"name": "python.exe", "pid": os.getpid(), "session": "Console", "memory_kb": 0}]
@@ -583,7 +641,12 @@ def _windows_read_action_center(
         return [], f"Windows notification DB unavailable ({exc})."
 
 
-def _list_disk_volumes() -> list[dict[str, Any]]:
+def _list_disk_volumes(*, force_refresh: bool = False) -> list[dict[str, Any]]:
+    now = time.monotonic()
+    with _DISK_CACHE_LOCK:
+        cached_at, cached_disks = _DISK_CACHE
+        if not force_refresh and cached_at > 0 and (now - cached_at) < 10.0 and cached_disks:
+            return [dict(d) for d in cached_disks]
     roots: list[str] = []
     if platform.system().lower() == "windows":
         try:
@@ -612,6 +675,8 @@ def _list_disk_volumes() -> list[dict[str, Any]]:
             )
         except OSError:
             continue
+    with _DISK_CACHE_LOCK:
+        globals()["_DISK_CACHE"] = (time.monotonic(), [dict(d) for d in disks])
     return disks
 
 
@@ -1153,6 +1218,8 @@ class WindowsDesktopService:
             "platform": hw.platform,
             "cpu_brand": hw.cpu_brand,
             "cpu_cores": hw.cpu_count,
+            "cpu_threads": live.get("cpu_threads") or hw.cpu_count,
+            "cpu_physical_cores": live.get("cpu_physical_cores"),
             "cpu_load_pct": cpu_load,
             "ram_total_gb": hw.ram_gb,
             "ram_available_gb": live.get("ram_available_gb"),
@@ -1165,6 +1232,7 @@ class WindowsDesktopService:
                 "vram_total_gb": hw.gpu.vram_gb,
                 "vram_used_gb": live.get("gpu_vram_used_gb"),
                 "utilization_pct": live.get("gpu_utilization_pct"),
+                "temperature_c": live.get("gpu_temp_c"),
             },
             "disks": disks,
             "offline_capable": True,

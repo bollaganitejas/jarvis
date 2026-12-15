@@ -1,5 +1,6 @@
 import {
   Activity,
+  BookOpen,
   Bot,
   CalendarClock,
   Cpu,
@@ -10,6 +11,7 @@ import {
   MessagesSquare,
   Mic,
   Moon,
+  Network,
   Puzzle,
   Radar,
   Search,
@@ -23,8 +25,6 @@ import {
 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { NavLink } from "react-router-dom";
-import { jarvisApi } from "../lib/api";
-import type { ModelItem } from "../lib/types";
 import { useAgentEvents } from "../lib/useAgentEvents";
 import { useAppStore } from "../store";
 import { ActivityDrawer } from "./ActivityDrawer";
@@ -50,9 +50,9 @@ const NAV_ITEMS = [
 
 export function Layout({ children }: { children: ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [modelsList, setModelsList] = useState<ModelItem[]>([]);
 
   const connected = useAppStore((s) => s.connected);
+  const modelsList = useAppStore((s) => s.modelsList);
   const theme = useAppStore((s) => s.theme);
   const toggleTheme = useAppStore((s) => s.toggleTheme);
   const runtimeStatus = useAppStore((s) => s.runtimeStatus);
@@ -63,6 +63,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const setActivityOpen = useAppStore((s) => s.setActivityOpen);
   const liveEvents = useAppStore((s) => s.liveEvents);
   const refreshInfo = useAppStore((s) => s.refreshInfo);
+  const refreshModels = useAppStore((s) => s.refreshModels);
   const refreshApprovals = useAppStore((s) => s.refreshApprovals);
   const refreshNotifications = useAppStore((s) => s.refreshNotifications);
   const refreshVoiceStatus = useAppStore((s) => s.refreshVoiceStatus);
@@ -72,14 +73,11 @@ export function Layout({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void refreshInfo();
+    void refreshModels();
     void refreshApprovals();
     void refreshNotifications();
     void refreshVoiceStatus();
-    void jarvisApi
-      .models()
-      .then((res) => setModelsList(res.data))
-      .catch(() => {});
-  }, [refreshApprovals, refreshInfo, refreshNotifications, refreshVoiceStatus]);
+  }, [refreshApprovals, refreshInfo, refreshModels, refreshNotifications, refreshVoiceStatus]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -110,7 +108,7 @@ export function Layout({ children }: { children: ReactNode }) {
       )}
 
       <aside
-        className={`j-sidebar fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-cyan-500/20 bg-[#030918]/95 backdrop-blur-xl transition-transform duration-200 lg:static lg:translate-x-0 ${
+        className={`j-sidebar fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-cyan-500/20 bg-[#030918]/98 transition-transform duration-200 lg:static lg:translate-x-0 ${
           sidebarOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
@@ -173,6 +171,22 @@ export function Layout({ children }: { children: ReactNode }) {
               <Bot className="h-3 w-3 text-cyan-400" />
               Agents
             </NavLink>
+            <NavLink
+              to="/digital-twin"
+              onClick={() => setSidebarOpen(false)}
+              className="flex items-center justify-center gap-1 rounded-lg border border-cyan-500/20 bg-slate-900/60 px-2 py-1.5 text-[11px] text-slate-300 hover:border-cyan-400/40 hover:text-cyan-200"
+            >
+              <Network className="h-3 w-3 text-cyan-400" />
+              Digital Twin
+            </NavLink>
+            <NavLink
+              to="/research"
+              onClick={() => setSidebarOpen(false)}
+              className="flex items-center justify-center gap-1 rounded-lg border border-cyan-500/20 bg-slate-900/60 px-2 py-1.5 text-[11px] text-slate-300 hover:border-cyan-400/40 hover:text-cyan-200"
+            >
+              <BookOpen className="h-3 w-3 text-cyan-400" />
+              Research
+            </NavLink>
           </div>
 
           <NavLink
@@ -212,7 +226,7 @@ export function Layout({ children }: { children: ReactNode }) {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="j-topbar sticky top-0 z-20 flex h-14 flex-wrap items-center justify-between gap-2 border-b border-cyan-500/20 bg-[#030918]/90 px-3 sm:px-5 backdrop-blur-md">
+        <header className="j-topbar sticky top-0 z-20 flex h-14 flex-wrap items-center justify-between gap-2 border-b border-cyan-500/20 bg-[#030918]/95 px-3 sm:px-5">
           <div className="flex items-center gap-2 sm:gap-3">
             <button
               type="button"

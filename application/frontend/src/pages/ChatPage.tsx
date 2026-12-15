@@ -27,13 +27,12 @@ import { JarvisOrb, deriveOrbState } from "../components/JarvisOrb";
 import { WaveformVisualizer } from "../components/WaveformVisualizer";
 import { jarvisApi } from "../lib/api";
 import { playBase64Wav, startMicCapture, type MicSession } from "../lib/audio";
-import type { ManagedAgent, ModelItem, ScheduledTaskItem, TelemetrySummary } from "../lib/types";
+import type { ManagedAgent, ScheduledTaskItem, TelemetrySummary } from "../lib/types";
 import { useAppStore } from "../store";
 
 export function ChatPage() {
   const [input, setInput] = useState("");
   const [images, setImages] = useState<string[]>([]);
-  const [models, setModels] = useState<ModelItem[]>([]);
   const [tasks, setTasks] = useState<ScheduledTaskItem[]>([]);
   const [agents, setAgents] = useState<ManagedAgent[]>([]);
   const [telemetrySummary, setTelemetrySummary] = useState<TelemetrySummary | null>(null);
@@ -47,6 +46,8 @@ export function ChatPage() {
   const navigate = useNavigate();
 
   const connected = useAppStore((s) => s.connected);
+  const models = useAppStore((s) => s.modelsList);
+  const refreshModels = useAppStore((s) => s.refreshModels);
   const systemInfo = useAppStore((s) => s.systemInfo);
   const runtimeStatus = useAppStore((s) => s.runtimeStatus);
   const voiceStatus = useAppStore((s) => s.voiceStatus);
@@ -84,7 +85,7 @@ export function ChatPage() {
 
   const loadHudFeeds = async () => {
     await Promise.all([
-      jarvisApi.models().then((res) => setModels(res.data)).catch(() => {}),
+      models.length === 0 ? refreshModels() : Promise.resolve(),
       jarvisApi.scheduledTasks().then((res) => setTasks(res.tasks)).catch(() => {}),
       jarvisApi.managedAgents().then((res) => setAgents(res.agents)).catch(() => {}),
       jarvisApi.telemetrySummary().then((res) => setTelemetrySummary(res)).catch(() => {}),
@@ -492,7 +493,7 @@ export function ChatPage() {
                 </p>
               </div>
             ) : (
-              messages.map((m) => (
+              messages.slice(-50).map((m) => (
                 <div key={m.id} className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}>
                   <div
                     className={`max-w-[88%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${

@@ -207,8 +207,13 @@ describe("Jarvis Frontend Utilities & App", () => {
     await act(async () => {
       fireEvent.click(secLink);
     });
-    expect(screen.getByText(/Isolated Security Console/i)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Back to Main Workspace/i })).toBeInTheDocument();
+    await waitFor(
+      () => {
+        expect(screen.getByText(/Isolated Security Console/i)).toBeInTheDocument();
+        expect(screen.getByRole("link", { name: /Back to Main Workspace/i })).toBeInTheDocument();
+      },
+      { timeout: 4000 }
+    );
   });
 
   it("renders all 7 JARVIS Orb states, WAV encoder, expandable Activity panel, and every sidebar & legacy route", async () => {
@@ -688,9 +693,12 @@ describe("Jarvis Frontend Utilities & App", () => {
       await act(async () => {
         fireEvent.click(link);
       });
-      await waitFor(() => {
-        expect(screen.getAllByText(item.expected).length).toBeGreaterThan(0);
-      });
+      await waitFor(
+        () => {
+          expect(screen.getAllByText(item.expected).length).toBeGreaterThan(0);
+        },
+        { timeout: 4000 }
+      );
     }
 
     // Verify preserved legacy & quick-access routes render cleanly too
@@ -1596,5 +1604,410 @@ describe("Jarvis Frontend Utilities & App", () => {
       expect(screen.getByRole("heading", { name: /Specialist Agents & Multi-Agent Intelligence/i })).toBeInTheDocument();
       expect(screen.getByRole("heading", { name: "Main Jarvis Assistant" })).toBeInTheDocument();
     });
+  }, 15000);
+
+  it("renders read-only Digital Twin architecture map & tabs and full Research Department workspace", async () => {
+    vi.spyOn(jarvisApi, "info").mockResolvedValue({
+      name: "Jarvis",
+      version: "0.1.0",
+      default_model: "qwen3.5:2b",
+      default_engine: "ollama",
+      default_agent: "simple",
+      security_profile: "personal",
+      guardrail_mode: "redact",
+      analytics_enabled: false,
+      a2a_enabled: false,
+      hardware: {
+        platform: "Windows-11",
+        cpu_brand: "Intel Core i5",
+        cpu_cores: 8,
+        ram_gb: 8,
+        gpu_name: "NVIDIA GeForce GTX 1650",
+        vram_gb: 4,
+      },
+      running_engines: ["ollama"],
+      available_engines: ["ollama"],
+      agents: ["simple"],
+      skills_count: 2,
+    });
+    vi.spyOn(jarvisApi, "models").mockResolvedValue({
+      data: [{ id: "qwen3.5:2b", owned_by: "ollama", engine: "ollama" }],
+    });
+    vi.spyOn(jarvisApi, "pendingApprovals").mockResolvedValue({ pending: [] });
+    vi.spyOn(jarvisApi, "notifications").mockResolvedValue({ notifications: [], unread_count: 0 });
+    vi.spyOn(jarvisApi, "voiceStatus").mockResolvedValue({
+      state: "idle",
+      wake_word: "Hey Jarvis",
+      voice_enabled: true,
+      speaking: false,
+    } as never);
+    vi.spyOn(jarvisApi, "runtimeStatus").mockResolvedValue({
+      status: "online",
+      offline_only: false,
+      internet_reachable: true,
+      default_model: "qwen3.5:2b",
+      fallback_model: "qwen3.5:2b",
+      routing_mode: "auto",
+    });
+
+    vi.spyOn(jarvisApi, "digitalTwinSnapshot").mockResolvedValue({
+      read_only: true,
+      captured_at: "2026-12-15T04:00:00Z",
+      ram_warning: false,
+      hardware: {
+        platform: "Windows-11",
+        cpu: { brand: "Intel Core i5", cores: 4, threads: 8, load_pct: 22.4 },
+        ram: { total_gb: 8, used_gb: 4.1, available_gb: 3.9, load_pct: 51.2 },
+        gpu: {
+          available: true,
+          vendor: "nvidia",
+          name: "NVIDIA GeForce GTX 1650",
+          vram_total_gb: 4,
+          vram_used_gb: 1.2,
+          utilization_pct: 14,
+          temperature_c: 52,
+        },
+        disks: [{ drive: "D:\\", total_gb: 500, used_gb: 210, free_gb: 290, used_pct: 42 }],
+      },
+      network: { status: "online", offline_only: false, internet_reachable: true },
+      processes: {
+        relevant_count: 2,
+        relevant: [
+          { pid: 2100, name: "ollama.exe", session: "Console", memory_kb: 1048576, memory_mb: 1024 },
+          { pid: 2101, name: "python.exe", session: "Console", memory_kb: 204800, memory_mb: 200 },
+        ],
+        top_ram: [
+          { pid: 2100, name: "ollama.exe", session: "Console", memory_kb: 1048576, memory_mb: 1024 },
+          { pid: 2101, name: "python.exe", session: "Console", memory_kb: 204800, memory_mb: 200 },
+        ],
+      },
+      ollama: {
+        running: true,
+        status: "healthy",
+        host: "http://127.0.0.1:11434",
+        installed_count: 2,
+        installed_models: ["qwen3.5:2b", "qwen2.5-coder:3b"],
+        loaded_models: ["qwen3.5:2b"],
+      },
+      models: {
+        default_model: "qwen3.5:2b",
+        loaded_models: ["qwen3.5:2b"],
+        task_routes: { general: "qwen3.5:2b" },
+        performance: { avg_latency_ms: 185 },
+      },
+      services: {
+        backend: { state: "healthy", uptime_seconds: 120 },
+        frontend: { state: "healthy", built: true },
+        database: { state: "healthy", connected: true, stores: { core: "wal" } },
+        voice: {
+          state: "idle",
+          engine_state: "idle",
+          voice: "en_GB-alan-medium",
+          stt_backend: "faster_whisper",
+          tts_backend: "piper",
+          voice_enabled: true,
+        },
+        plugins: { state: "healthy", total: 8, enabled: 7, offline_count: 7, online_count: 1, error_count: 0 },
+      },
+      agents: {
+        managed_total: 1,
+        managed_active: 1,
+        specialists_total: 29,
+        specialists_active: 0,
+        error_count: 0,
+        managed: [{ id: "ag1", name: "CoreRunner", status: "active", model: "qwen3.5:2b", agent_type: "simple" }],
+        specialists: [
+          {
+            id: "research_agent",
+            name: "Research Agent",
+            category: "research",
+            execution_status: "idle",
+            preferred_model: "qwen3.5:2b",
+          },
+        ],
+        recent_collaborations: [],
+      },
+      tasks: {
+        autonomous_total: 1,
+        running: 1,
+        waiting_for_approval: 0,
+        failed: 0,
+        scheduled_total: 1,
+        pending_approvals: 0,
+        unread_notifications: 0,
+        items: [
+          {
+            id: "t1",
+            goal: "Verify host thermal telemetry",
+            status: "running",
+            progress: 65,
+            selected_agent: "CoreRunner",
+            selected_model: "qwen3.5:2b",
+            updated_at: "2026-12-15T04:00:00Z",
+          },
+        ],
+      },
+      architecture_map: {
+        nodes: [
+          { id: "user_input", label: "User Input", state: "healthy", detail: "Text/Voice HUD input", metric: "Ready" },
+          { id: "voice_engine", label: "Voice Engine", state: "idle", detail: "Faster-Whisper + Piper", metric: "idle" },
+          { id: "ai_router", label: "AI Router", state: "active", detail: "Mode online · qwen3.5:2b", metric: "185 ms avg" },
+          { id: "agent", label: "Agent Engine", state: "active", detail: "1 running · 29 specialists", metric: "1 task(s)" },
+          { id: "tool_plugin", label: "Tools & Plugins", state: "healthy", detail: "7/8 plugins enabled", metric: "0 err" },
+          { id: "result", label: "Verified Result", state: "healthy", detail: "DB WAL OK · RAM 3.9 GB free", metric: "1 logged" },
+          { id: "notification", label: "Notification Hub", state: "idle", detail: "0 unread · 0 approval(s)", metric: "Clear" },
+        ],
+        edges: [
+          { from: "user_input", to: "voice_engine", state: "idle" },
+          { from: "voice_engine", to: "ai_router", state: "active" },
+          { from: "user_input", to: "ai_router", state: "active" },
+          { from: "ai_router", to: "agent", state: "active" },
+          { from: "agent", to: "tool_plugin", state: "healthy" },
+          { from: "tool_plugin", to: "result", state: "healthy" },
+          { from: "result", to: "notification", state: "idle" },
+        ],
+        plugin_dependencies: [
+          {
+            id: "file_manager",
+            name: "File Manager",
+            category: "local",
+            enabled: true,
+            offline_capable: true,
+            requires_internet: false,
+            blocked_offline: false,
+            permissions: ["filesystem.read"],
+            error_count: 0,
+            state: "healthy",
+          },
+          {
+            id: "whatsapp",
+            name: "WhatsApp",
+            category: "notifications",
+            enabled: false,
+            offline_capable: false,
+            requires_internet: true,
+            blocked_offline: false,
+            permissions: ["network.send"],
+            error_count: 0,
+            state: "idle",
+          },
+        ],
+      },
+      history: [
+        {
+          timestamp: "2026-12-15T03:59:55Z",
+          cpu_load_pct: 19.0,
+          memory_load_pct: 50.0,
+          ram_used_gb: 4.0,
+          ram_available_gb: 4.0,
+          gpu_utilization_pct: 10,
+          gpu_vram_used_gb: 1.0,
+          gpu_temp_c: 50,
+          active_tasks: 1,
+          active_agents: 1,
+          avg_latency_ms: 190,
+        },
+        {
+          timestamp: "2026-12-15T04:00:00Z",
+          cpu_load_pct: 22.4,
+          memory_load_pct: 51.2,
+          ram_used_gb: 4.1,
+          ram_available_gb: 3.9,
+          gpu_utilization_pct: 14,
+          gpu_vram_used_gb: 1.2,
+          gpu_temp_c: 52,
+          active_tasks: 1,
+          active_agents: 1,
+          avg_latency_ms: 185,
+        },
+      ],
+    });
+
+    window.history.pushState({}, "", "/digital-twin");
+    await act(async () => {
+      render(<App />);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: /JARVIS Digital Twin/i })).toBeInTheDocument();
+      expect(screen.getByText(/Read-Only Mode/i)).toBeInTheDocument();
+      expect(screen.getByText(/CPU Load History/i)).toBeInTheDocument();
+      expect(screen.getAllByText(/52°C/i).length).toBeGreaterThan(0);
+    });
+
+    // Click an architecture flow node & inspect live detail panel
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /AI Router/i }));
+    });
+    expect(screen.getByText(/Mode online · qwen3\.5:2b/i)).toBeInTheDocument();
+
+    // Switch sub-tabs: Processes, Plugin Dependencies, Agents & Task Flow
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Processes \(2 Jarvis\)/i }));
+    });
+    expect(screen.getAllByText(/1024 MB/i).length).toBeGreaterThan(0);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Plugin Dependencies \(8\)/i }));
+    });
+    expect(screen.getByText(/File Manager/i)).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Agents & Task Flow/i }));
+    });
+    expect(screen.getByText(/Verify host thermal telemetry/i)).toBeInTheDocument();
+
+    // Test Research Department (/research)
+    const createdProj = {
+      id: "rp_1",
+      topic: "Local FTS5 retrieval",
+      title: "Local FTS5 Retrieval Study",
+      status: "completed",
+      mode: "offline" as const,
+      plan: [
+        { id: "p1", title: "Core Definition & Context", question: "Scope?", status: "completed" },
+        { id: "p2", title: "Local Knowledge & Document Evidence", question: "Docs?", status: "completed" },
+        { id: "p3", title: "External Web Discovery", question: "Web?", status: "skipped_offline" },
+        { id: "p4", title: "Cross-Source Comparison", question: "Compare?", status: "completed" },
+      ],
+      sources: [
+        {
+          id: "S1",
+          title: "SQLite FTS5 Guide",
+          source_type: "local_doc",
+          url: "",
+          location: "D:/jarvis/docs/fts5.md",
+          retrieved_at: "2026-12-15T04:01:00Z",
+          excerpt: "FTS5 creates virtual inverted index tables locally.",
+          verified: true,
+        },
+      ],
+      facts: [
+        {
+          claim: "FTS5 creates virtual inverted index tables locally.",
+          citations: ["S1"],
+          source_title: "SQLite FTS5 Guide",
+          confidence: "verified",
+        },
+      ],
+      uncertain_claims: ["Offline mode active: live external web citations were not queried."],
+      comparisons: [
+        {
+          topic: "Indexing Latency",
+          agree: "SQLite FTS5 avoids full table scans.",
+          differences: "Dense vectors capture synonyms.",
+          sources: ["S1"],
+        },
+      ],
+      report_markdown: "# Local FTS5 Retrieval Study\n\nVerified offline report [S1].",
+      summary_text: "Offline research verified FTS5 performance.",
+      notes: "Initial offline run",
+      model_used: "qwen3.5:2b",
+      error: "",
+      created_at: "2026-12-15T04:01:00Z",
+      updated_at: "2026-12-15T04:01:00Z",
+    };
+
+    const projStore: Array<typeof createdProj> = [];
+    vi.spyOn(jarvisApi, "researchProjects").mockImplementation(async () => ({ projects: [...projStore] }));
+    const createProjSpy = vi.spyOn(jarvisApi, "createResearchProject").mockImplementation(async () => {
+      projStore.splice(0, projStore.length, createdProj);
+      return createdProj;
+    });
+    const saveNotesSpy = vi.spyOn(jarvisApi, "updateResearchProjectNotes").mockImplementation(async (_id, payload) => ({
+      ...createdProj,
+      notes: payload.notes ?? "",
+    }));
+    const saveKbSpy = vi.spyOn(jarvisApi, "saveResearchToKnowledge").mockResolvedValue({
+      saved: true,
+      memory: {
+        id: "mem_rp1",
+        category: "research",
+        title: "Research: Local FTS5 Retrieval Study",
+        content: "Offline research verified FTS5 performance.",
+        project: "research_department",
+        tags: ["research", "offline"],
+        source: "research_department",
+        approved: true,
+        approval_id: "",
+        chunk_doc_id: "doc_rp1",
+        created_at: 1765771260,
+        updated_at: 1765771260,
+      },
+    });
+    const exportBlobSpy = vi
+      .spyOn(jarvisApi, "exportResearchBlob")
+      .mockResolvedValue(new Blob(["%PDF-1.4\n"], { type: "application/pdf" }));
+    if (!URL.createObjectURL) {
+      Object.defineProperty(URL, "createObjectURL", { writable: true, value: vi.fn(() => "blob:mock-pdf") });
+    } else {
+      vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:mock-pdf");
+    }
+    if (!URL.revokeObjectURL) {
+      Object.defineProperty(URL, "revokeObjectURL", { writable: true, value: vi.fn() });
+    } else {
+      vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    }
+
+    await act(async () => {
+      window.history.pushState({}, "", "/research");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: /JARVIS Research Department/i })).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText(/Research topic/i), {
+        target: { value: "Local FTS5 retrieval" },
+      });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Start Research & Generate Report/i }));
+    });
+
+    await waitFor(() => {
+      expect(createProjSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/Verified offline report \[S1\]/i)).toBeInTheDocument();
+    });
+
+    // Citations tab, Facts & Comparison tab, Notes save, KB save, PDF export, & Deep Search Stream tab
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Citations \(1\)/i }));
+    });
+    expect(screen.getByText(/D:\/jarvis\/docs\/fts5\.md/i)).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Facts & Comparison \(1\)/i }));
+    });
+    expect(screen.getByText(/Indexing Latency/i)).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Research Notes/i }));
+    });
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText(/Research project notes/i), {
+        target: { value: "Verified PDF + KB roundtrip" },
+      });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Save Research Notes/i }));
+    });
+    expect(saveNotesSpy).toHaveBeenCalledWith("rp_1", { notes: "Verified PDF + KB roundtrip" });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Save to KB/i }));
+      fireEvent.click(screen.getByRole("button", { name: /^PDF$/i }));
+    });
+    await waitFor(() => {
+      expect(saveKbSpy).toHaveBeenCalledWith("rp_1");
+      expect(exportBlobSpy).toHaveBeenCalledWith("rp_1", "pdf");
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Deep Search Stream/i }));
+    });
+    expect(screen.getByPlaceholderText(/Ask a cross-source research question/i)).toBeInTheDocument();
   }, 15000);
 });

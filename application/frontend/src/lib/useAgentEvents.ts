@@ -80,20 +80,37 @@ export function useAgentEvents(): void {
         };
         ws.onclose = () => {
           if (!closed) {
-            timer = window.setTimeout(connect, 5000);
+            const delay = typeof document !== "undefined" && document.hidden ? 20000 : 10000;
+            timer = window.setTimeout(connect, delay);
           }
         };
         ws.onerror = () => {
           ws?.close();
         };
       } catch {
-        timer = window.setTimeout(connect, 8000);
+        timer = window.setTimeout(connect, 12000);
       }
     };
 
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden && ws?.readyState !== WebSocket.OPEN) {
+        if (timer) {
+          window.clearTimeout(timer);
+          timer = null;
+        }
+        connect();
+      }
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
     connect();
     return () => {
       closed = true;
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
       if (timer) window.clearTimeout(timer);
       ws?.close();
     };

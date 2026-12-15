@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
+import weakref
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any
@@ -49,7 +51,11 @@ class LocalInferenceGuard:
         self._sync_sem = threading.BoundedSemaphore(self._max_concurrent)
         self._state_lock = threading.Lock()
         self._active_model: str = ""
-        self._async_locks: dict[int, asyncio.Semaphore] = {}
+        self._last_used_at: float = 0.0
+        self._in_use: bool = False
+        self._async_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+            weakref.WeakKeyDictionary()
+        )
 
     @property
     def max_concurrent(self) -> int:
@@ -85,6 +91,7 @@ class LocalInferenceGuard:
             if self._active_model and self._active_model != target_model:
                 to_unload.add(self._active_model)
             self._active_model = target_model
+            self._last_used_at = time.monotonic()
 
         running_fn = getattr(engine, "running_models", None)
         if callable(running_fn):
@@ -115,19 +122,26 @@ class LocalInferenceGuard:
                 f"Local inference busy (max_concurrent={self._max_concurrent}); "
                 f"timed out after {self._acquire_timeout}s."
             )
+        with self._state_lock:
+            self._in_use = True
+            self._last_used_at = time.monotonic()
         try:
             yield
         finally:
+            with self._state_lock:
+                self._in_use = False
+                self._last_used_at = time.monotonic()
             self._sync_sem.release()
 
     @asynccontextmanager
     async def acquire_async(self) -> AsyncIterator[None]:
         """Acquire an async local inference concurrency slot cleanly without blocking the event loop."""
-        loop_id = id(asyncio.get_running_loop())
-        sem = self._async_locks.get(loop_id)
-        if sem is None:
-            sem = asyncio.Semaphore(self._max_concurrent)
-            self._async_locks[loop_id] = sem
+        loop = asyncio.get_running_loop()
+        with self._state_lock:
+            sem = self._async_locks.get(loop)
+            if sem is None:
+                sem = asyncio.Semaphore(self._max_concurrent)
+                self._async_locks[loop] = sem
         try:
             await asyncio.wait_for(sem.acquire(), timeout=self._acquire_timeout)
         except TimeoutError as exc:
@@ -135,7 +149,52 @@ class LocalInferenceGuard:
                 f"Local inference queue busy (max_concurrent={self._max_concurrent}); "
                 f"timed out after {self._acquire_timeout}s."
             ) from exc
+        with self._state_lock:
+            self._in_use = True
+            self._last_used_at = time.monotonic()
         try:
             yield
         finally:
+            with self._state_lock:
+                self._in_use = False
+                self._last_used_at = time.monotonic()
             sem.release()
+
+    def reclaim_if_needed(
+        self,
+        engine: Any,
+        *,
+        idle_seconds: float = 120.0,
+        min_free_ram_gb: float = 1.1,
+    ) -> list[str]:
+        """Unload idle local models after idle timeout or under critical RAM pressure."""
+        if engine is None:
+            return []
+        with self._state_lock:
+            if self._in_use:
+                return []
+            last_used = self._last_used_at
+        live = detect_live_resources(include_gpu=False)
+        ram_avail = live.get("ram_available_gb")
+        low_ram = isinstance(ram_avail, (int, float)) and float(ram_avail) < float(min_free_ram_gb)
+        idle_expired = last_used > 0 and (time.monotonic() - last_used) >= max(5.0, float(idle_seconds))
+        if not (low_ram or idle_expired):
+            return []
+
+        unloaded: list[str] = []
+        running_fn = getattr(engine, "running_models", None)
+        unload_fn = getattr(engine, "unload_model", None)
+        if not (callable(running_fn) and callable(unload_fn)):
+            return []
+        try:
+            for item in running_fn() or []:
+                name = str(item.get("name") or "").strip() if isinstance(item, dict) else ""
+                if name and unload_fn(name):
+                    unloaded.append(name)
+        except Exception:  # noqa: BLE001
+            return unloaded
+        if unloaded:
+            with self._state_lock:
+                if self._active_model in unloaded:
+                    self._active_model = ""
+        return unloaded

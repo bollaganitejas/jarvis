@@ -4,6 +4,7 @@ import type {
   ApprovalAction,
   BusEventItem,
   ChatMessage,
+  ModelItem,
   NotificationItem,
   RuntimeStatus,
   SystemInfo,
@@ -34,6 +35,7 @@ interface AppState {
   theme: "dark" | "light";
   systemInfo: SystemInfo | null;
   connected: boolean;
+  modelsList: ModelItem[];
   selectedModel: string;
   modelManuallySelected: boolean;
   selectedAgent: string;
@@ -73,6 +75,7 @@ interface AppState {
   loadSession: (sessionId: string) => Promise<void>;
   pushLiveEvent: (ev: BusEventItem) => void;
   refreshInfo: () => Promise<void>;
+  refreshModels: () => Promise<void>;
   refreshRuntimeStatus: (refreshProbe?: boolean) => Promise<void>;
   toggleOfflineOnly: (offlineOnly: boolean) => Promise<void>;
   refreshVoiceStatus: () => Promise<void>;
@@ -82,6 +85,8 @@ interface AppState {
 }
 
 let abortCtrl: AbortController | null = null;
+let modelsFetchPromise: Promise<void> | null = null;
+const MAX_UI_MESSAGES = 80;
 const initialTheme = loadInitialTheme();
 applyDocumentTheme(initialTheme);
 
@@ -89,6 +94,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   theme: initialTheme,
   systemInfo: null,
   connected: false,
+  modelsList: [],
   selectedModel: "qwen2.5:3b",
   modelManuallySelected: false,
   selectedAgent: "simple",
@@ -172,8 +178,22 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   pushLiveEvent: (ev) =>
     set((st) => ({
-      liveEvents: [ev, ...st.liveEvents].slice(0, 60),
+      liveEvents: [ev, ...st.liveEvents].slice(0, 40),
     })),
+
+  refreshModels: async () => {
+    if (modelsFetchPromise) return modelsFetchPromise;
+    modelsFetchPromise = jarvisApi
+      .models()
+      .then((res) => {
+        set({ modelsList: res.data ?? [] });
+      })
+      .catch(() => {})
+      .finally(() => {
+        modelsFetchPromise = null;
+      });
+    return modelsFetchPromise;
+  },
 
   refreshInfo: async () => {
     try {
@@ -273,9 +293,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       timestamp: Date.now(),
     };
 
-    const history = [...get().messages, userMsg];
+    const history = [...get().messages, userMsg].slice(-MAX_UI_MESSAGES);
     set({
-      messages: [...history, asstMsg],
+      messages: [...history, asstMsg].slice(-MAX_UI_MESSAGES),
       streaming: true,
       activeStreamToken: streamToken,
       lastError: null,
@@ -284,6 +304,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const stNow = get();
       const useExplicitModel = stNow.modelOverride || stNow.modelManuallySelected;
+      const sendHistory = history.slice(-16);
       await jarvisApi.streamChat(
         {
           ...(useExplicitModel ? { model: stNow.selectedModel } : {}),
@@ -292,10 +313,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           ...(stNow.taskType ? { task_type: stNow.taskType } : {}),
           model_override: stNow.modelOverride,
           response_style: stNow.responseStyle,
-          messages: history.map((m) => ({
+          messages: sendHistory.map((m, idx) => ({
             role: m.role,
             content: m.content,
-            ...(m.images ? { images: m.images } : {}),
+            ...(idx === sendHistory.length - 1 && m.images ? { images: m.images } : {}),
           })),
         },
         {

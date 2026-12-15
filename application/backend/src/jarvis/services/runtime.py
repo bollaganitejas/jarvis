@@ -65,8 +65,10 @@ from jarvis.security import (
 from jarvis.security_research import SecurityResearchService
 from jarvis.services.analytics import AnalyticsService
 from jarvis.services.diagnostics import SelfDiagnosticsService
+from jarvis.services.digital_twin import DigitalTwinService
 from jarvis.services.notifications import NotificationService
 from jarvis.services.proactive import ProactiveAssistantService
+from jarvis.services.research import ResearchDepartmentService
 from jarvis.skills import SkillManager
 from jarvis.speech import VoiceController, ensure_builtin_speech
 from jarvis.tools import ToolExecutionContext, ToolExecutor, ensure_builtin_tools
@@ -181,6 +183,7 @@ def build_runtime(
         connectivity=container.connectivity,
         hardware=container.hardware,
     )
+    container.register_cleanup(container.pipeline.close)
 
     # Agent Factory shared across managed agents, schedulers, channels, chat & A2A
     def _build_agent(agent_key: str) -> Any:
@@ -375,6 +378,19 @@ def build_runtime(
     container.voice_controller._proactive = container.proactive_service
     container.diagnostics_service = SelfDiagnosticsService(container)
     container.voice_controller._diagnostics = container.diagnostics_service
+    container.digital_twin = DigitalTwinService(container)
+    container.research_service = ResearchDepartmentService(
+        db=db_manager.knowledge,
+        pipeline=container.pipeline,
+        hybrid_search=container.hybrid_search,
+        knowledge_service=container.knowledge_service,
+        connectivity=container.connectivity,
+        desktop_service=container.desktop_service,
+        notification_service=container.notification_service,
+        bus=container.bus,
+    )
+    container.voice_controller._digital_twin = container.digital_twin
+    container.voice_controller._research = container.research_service
     container.register_cleanup(container.voice_controller.shutdown)
     container.notification_service.attach_voice_controller(container.voice_controller)
 

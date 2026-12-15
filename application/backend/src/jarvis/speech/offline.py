@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import io
 import math
 import os
@@ -253,6 +254,15 @@ class FasterWhisperSTTBackend(SpeechBackend):
         self._download_root = download_root
         self._model_factory = model_factory
         self._model: Any = None
+        self._last_used_at: float = 0.0
+
+    def unload_model(self) -> bool:
+        """Release cached Whisper weights cleanly to reclaim host RAM when idle."""
+        if self._model is None:
+            return False
+        self._model = None
+        gc.collect()
+        return True
 
     @staticmethod
     def package_available() -> bool:
@@ -298,6 +308,7 @@ class FasterWhisperSTTBackend(SpeechBackend):
         _ = filename
         wav_data = _ensure_wav_bytes(audio_bytes)
         model = self._get_model()
+        self._last_used_at = time.monotonic()
 
         fd, tmp_name = tempfile.mkstemp(suffix=".wav", prefix="jarvis_stt_")
         os.close(fd)

@@ -690,6 +690,79 @@ def parse_voice_intent(transcript: str, wake_phrases: list[str] | tuple[str, ...
         if f"open {kw}" in low or f"show {kw}" in low or f"go to {kw}" in low:
             return VoiceIntent(intent="navigate", summary=f"Navigate to {kw}.", route=route)
 
+    # Digital Twin & Research Department voice directives
+    if any(
+        p in low
+        for p in (
+            "show me your digital twin",
+            "show digital twin",
+            "open digital twin",
+            "digital twin",
+        )
+    ):
+        return VoiceIntent(
+            intent="digital_twin_show",
+            summary="Opening Jarvis Digital Twin read-only system view.",
+            route="/digital-twin",
+        )
+    if any(
+        p in low
+        for p in (
+            "what is consuming my ram",
+            "consuming ram",
+            "using my ram",
+            "top memory processes",
+            "ram consumers",
+        )
+    ):
+        return VoiceIntent(
+            intent="digital_twin_ram",
+            summary="Inspecting top live RAM consumers and system memory pressure.",
+            route="/digital-twin",
+        )
+    if any(p in low for p in ("show active agents", "active agents", "which agents are active")):
+        return VoiceIntent(
+            intent="digital_twin_agents",
+            summary="Inspecting active managed and specialist agents.",
+            route="/digital-twin",
+        )
+
+    m_res_topic = re.match(
+        r"^(?:please\s+)?research(?:\s+this\s+topic[:\s]*|\s+about\s+|\s+on\s+|\s+)(.+)$",
+        text,
+        re.IGNORECASE,
+    )
+    if m_res_topic and "security" not in low:
+        topic_val = m_res_topic.group(1).strip()
+        return VoiceIntent(
+            intent="research_topic",
+            summary=f"Investigating topic '{topic_val}' in Jarvis Research Department.",
+            route="/research",
+            query=topic_val,
+        )
+    if any(
+        p in low for p in ("prepare a research report", "generate research report", "create research report")
+    ):
+        return VoiceIntent(
+            intent="research_report",
+            summary="Preparing structured Markdown/PDF research report.",
+            route="/research",
+        )
+    if any(
+        p in low
+        for p in (
+            "summarize my previous research",
+            "summarise my previous research",
+            "previous research",
+            "latest research summary",
+        )
+    ):
+        return VoiceIntent(
+            intent="research_summarize",
+            summary="Summarizing most recent saved research project.",
+            route="/research",
+        )
+
     if any(
         p in low
         for p in (
@@ -762,6 +835,8 @@ class VoiceController:
         self._config = config
         self._proactive: Any = None
         self._diagnostics: Any = None
+        self._digital_twin: Any = None
+        self._research: Any = None
         self._worker = worker or BackgroundVoiceWorker()
 
         self.settings = VoiceSettings()
@@ -774,14 +849,31 @@ class VoiceController:
         self._last_response = ""
         self._interrupt_generation = 0
         self._pending_voice_actions: dict[str, VoiceIntent] = {}
+        self._stt_cache: dict[str, tuple[type[Any], Any]] = {}
         self._detector = OpenWakeWordDetector(
             phrases=self.settings.wake_phrases,
             sensitivity=self.settings.wake_sensitivity,
         )
 
+    def release_idle_models(self, *, force: bool = False, max_idle_seconds: float = 120.0) -> int:
+        """Unload cached STT models when idle or during low-RAM reclamation cleanly."""
+        unloaded = 0
+        now = time.monotonic()
+        with self._lock:
+            for key, (_cls, inst) in list(self._stt_cache.items()):
+                last_used = float(getattr(inst, "_last_used_at", 0.0) or 0.0)
+                if force or (last_used > 0 and (now - last_used) >= max(5.0, float(max_idle_seconds))):
+                    fn = getattr(inst, "unload_model", None)
+                    if callable(fn) and fn():
+                        unloaded += 1
+                    if force:
+                        self._stt_cache.pop(key, None)
+        return unloaded
+
     def shutdown(self) -> None:
-        """Stop bounded background voice worker cleanly during runtime teardown."""
+        """Stop bounded background voice worker and free cached STT models during teardown."""
         self._worker.stop()
+        self.release_idle_models(force=True)
 
     def _load_settings(self) -> None:
         if not self._settings_path.is_file():
@@ -1495,6 +1587,74 @@ class VoiceController:
             else:
                 response_text = f"You have {len(notes_items)} saved local note(s)."
                 data = {"notes_count": len(notes_items)}
+        elif intent.intent in {"digital_twin_show", "digital_twin_ram", "digital_twin_agents"}:
+            ui_action = {"type": "navigate", "route": "/digital-twin"}
+            dt = getattr(self, "_digital_twin", None)
+            if dt is not None:
+                focus = (
+                    "ram"
+                    if intent.intent == "digital_twin_ram"
+                    else "agents"
+                    if intent.intent == "digital_twin_agents"
+                    else "overview"
+                )
+                exp = dt.explain_for_voice(focus=focus)
+                data = exp["snapshot"]
+                response_text = exp["text"]
+            else:
+                response_text = "Digital Twin telemetry service is currently unavailable."
+        elif intent.intent == "research_topic":
+            ui_action = {"type": "navigate", "route": "/research"}
+            rsvc = getattr(self, "_research", None)
+            if rsvc is not None:
+                try:
+                    proj = rsvc.create_project(intent.query, run_now=True)
+                    data = proj
+                    response_text = (
+                        f"Research project ready on '{proj['title']}' in {proj['mode']} mode "
+                        f"with {len(proj.get('sources') or [])} citation(s). "
+                        f"{proj.get('summary_text', '')}"
+                    ).strip()
+                except Exception as exc:  # noqa: BLE001
+                    response_text = f"Research execution encountered an error: {exc}"
+            else:
+                response_text = "Research Department service is currently unavailable."
+        elif intent.intent == "research_report":
+            ui_action = {"type": "navigate", "route": "/research"}
+            rsvc = getattr(self, "_research", None)
+            if rsvc is not None:
+                projs = rsvc.list_projects(limit=1)
+                if projs:
+                    latest = projs[0]
+                    data = latest
+                    response_text = (
+                        f"Prepared report '{latest['title']}' with {len(latest.get('facts') or [])} "
+                        f"verified fact(s) and {len(latest.get('sources') or [])} source(s), "
+                        "ready for Markdown or PDF export."
+                    )
+                else:
+                    response_text = (
+                        "Opening Research Department. Specify a topic first by saying "
+                        "'Jarvis, research this topic'."
+                    )
+            else:
+                response_text = "Research Department service is unavailable."
+        elif intent.intent == "research_summarize":
+            ui_action = {"type": "navigate", "route": "/research"}
+            rsvc = getattr(self, "_research", None)
+            if rsvc is not None:
+                projs = rsvc.list_projects(limit=1)
+                if projs:
+                    latest = projs[0]
+                    data = latest
+                    response_text = (
+                        f"Summary of your latest research '{latest['title']}': "
+                        f"{latest.get('summary_text') or 'Report completed.'}"
+                    )
+                else:
+                    response_text = "No previous research projects have been saved yet."
+            else:
+                response_text = "Research Department service is unavailable."
         elif intent.intent == "self_diagnostics":
             ui_action = {"type": "navigate", "route": "/monitor"}
             if self._diagnostics is not None:
@@ -2015,7 +2175,14 @@ class VoiceController:
             raise RuntimeError(f"Unknown STT backend: {backend_key}")
 
         def _bg_job() -> dict[str, Any]:
-            stt = SpeechRegistry.get(backend_key)(credentials=self._credentials)
+            stt_cls = SpeechRegistry.get(backend_key)
+            with self._lock:
+                cached = self._stt_cache.get(backend_key)
+                if cached is not None and cached[0] is stt_cls:
+                    stt = cached[1]
+                else:
+                    stt = stt_cls(credentials=self._credentials)
+                    self._stt_cache[backend_key] = (stt_cls, stt)
             stt_out = stt.transcribe(audio_bytes)
             text = str(stt_out.get("text") or "").strip()
             cmd_res = self.process_transcript(text, require_wake=require_wake, speak=speak)

@@ -15,9 +15,11 @@ from jarvis.api.middleware import AuthMiddleware, SecurityHeadersMiddleware, Tim
 from jarvis.api.routes_agents import create_agents_router
 from jarvis.api.routes_chat import create_chat_router
 from jarvis.api.routes_desktop import create_desktop_router
+from jarvis.api.routes_digital_twin import create_digital_twin_router
 from jarvis.api.routes_knowledge import create_knowledge_router
 from jarvis.api.routes_ops import create_ops_router
 from jarvis.api.routes_plugins import create_plugins_router
+from jarvis.api.routes_research import create_research_router
 from jarvis.api.routes_security import create_security_research_router
 from jarvis.core.config import JarvisConfig
 from jarvis.core.container import RuntimeContainer
@@ -69,7 +71,9 @@ def create_app(
     app.include_router(create_knowledge_router(rt))
     app.include_router(create_ops_router(rt))
     app.include_router(create_desktop_router(rt))
+    app.include_router(create_digital_twin_router(rt))
     app.include_router(create_plugins_router(rt))
+    app.include_router(create_research_router(rt))
     app.include_router(create_security_research_router(rt))
 
     if cfg.a2a.enabled:

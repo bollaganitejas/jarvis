@@ -14,6 +14,7 @@ import type {
   DesktopWindowItem,
   DiagnosticsReport,
   DigestItem,
+  DigitalTwinSnapshot,
   IndexedDirectoryItem,
   IndexedDocumentItem,
   KnowledgeOverview,
@@ -32,6 +33,7 @@ import type {
   ProactiveReminder,
   ProviderInfo,
   ResearchEvent,
+  ResearchProjectItem,
   RuntimeStatus,
   SavingsSummary,
   ScheduledTaskItem,
@@ -1071,4 +1073,69 @@ export const jarvisApi = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+
+  // Prompt 12: Strictly Read-Only JARVIS Digital Twin
+  digitalTwinSnapshot: (refreshGpu = false) =>
+    requestJson<DigitalTwinSnapshot>(
+      `/v1/digital-twin/snapshot?refresh_gpu=${refreshGpu ? "true" : "false"}`
+    ),
+  digitalTwinHistory: (limit = 60) =>
+    requestJson<{ read_only: boolean; history: DigitalTwinSnapshot["history"] }>(
+      `/v1/digital-twin/history?limit=${limit}`
+    ),
+
+  // Prompt 13: Dedicated JARVIS Research Department (`/v1/research/*`)
+  researchProjects: (limit = 50) =>
+    requestJson<{ projects: ResearchProjectItem[] }>(`/v1/research/projects?limit=${limit}`),
+  createResearchProject: (body: {
+    topic: string;
+    title?: string;
+    notes?: string;
+    web_urls?: string[];
+    local_paths?: string[];
+    use_web?: boolean;
+    run_now?: boolean;
+  }) =>
+    requestJson<ResearchProjectItem>("/v1/research/projects", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getResearchProject: (projectId: string) =>
+    requestJson<ResearchProjectItem>(`/v1/research/projects/${encodeURIComponent(projectId)}`),
+  updateResearchProjectNotes: (projectId: string, body: { title?: string; notes?: string }) =>
+    requestJson<ResearchProjectItem>(`/v1/research/projects/${encodeURIComponent(projectId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteResearchProject: (projectId: string) =>
+    requestJson<{ deleted: boolean; id: string }>(
+      `/v1/research/projects/${encodeURIComponent(projectId)}`,
+      { method: "DELETE" }
+    ),
+  runResearchProject: (
+    projectId: string,
+    body?: { web_urls?: string[]; local_paths?: string[]; use_web?: boolean }
+  ) =>
+    requestJson<ResearchProjectItem>(
+      `/v1/research/projects/${encodeURIComponent(projectId)}/run`,
+      { method: "POST", body: JSON.stringify(body ?? {}) }
+    ),
+  exportResearchText: (projectId: string, fmt: "markdown" | "text" | "sources") =>
+    requestText(`/v1/research/projects/${encodeURIComponent(projectId)}/export?fmt=${fmt}`),
+  async exportResearchBlob(projectId: string, fmt: "markdown" | "text" | "sources" | "pdf"): Promise<Blob> {
+    const headers = buildHeaders();
+    const resp = await fetch(
+      apiUrl(`/v1/research/projects/${encodeURIComponent(projectId)}/export?fmt=${fmt}`),
+      { headers }
+    );
+    if (!resp.ok) {
+      throw new Error(`Export failed (${resp.status})`);
+    }
+    return await resp.blob();
+  },
+  saveResearchToKnowledge: (projectId: string) =>
+    requestJson<{ saved: boolean; memory: PersonalMemoryItem }>(
+      `/v1/research/projects/${encodeURIComponent(projectId)}/save-knowledge`,
+      { method: "POST" }
+    ),
 };

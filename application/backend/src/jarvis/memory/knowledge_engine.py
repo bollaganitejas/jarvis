@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import html
 import ipaddress
 import json
@@ -675,7 +676,7 @@ class KnowledgeIntelligenceService:
         *,
         project: str = "",
         approved: bool = False,
-        max_files: int = 400,
+        max_files: int = 250,
     ) -> dict[str, Any]:
         root = Path(dir_path).expanduser().resolve()
         if not root.exists() or not root.is_dir():
@@ -706,12 +707,12 @@ class KnowledgeIntelligenceService:
                     continue
                 if item.suffix.lower() not in _SUPPORTED_LIBRARY_EXTS:
                     continue
-                if item.stat().st_size > 5 * 1024 * 1024:
+                if item.stat().st_size > 2 * 1024 * 1024:
                     skipped_count += 1
                     continue
                 files.append(item)
 
-            for fpath in files:
+            for idx_f, fpath in enumerate(files, start=1):
                 try:
                     text, doc_type = extract_text_from_file(fpath)
                 except Exception:  # noqa: BLE001
@@ -747,6 +748,8 @@ class KnowledgeIntelligenceService:
                         project=project,
                         tags=[doc_type],
                     )
+                if idx_f % 20 == 0:
+                    gc.collect()
 
         now_iso = datetime.now(UTC).isoformat()
         with self._db._lock:

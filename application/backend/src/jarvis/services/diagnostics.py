@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import logging
 import shutil
 import threading
@@ -11,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from jarvis.core.hardware import detect_hardware
+from jarvis.core.hardware import detect_hardware, get_process_memory_mb
 from jarvis.engines import check_models_health, get_engine_instance
 from jarvis.speech import list_audio_devices, offline_speech_readiness
 
@@ -427,6 +428,23 @@ class SelfDiagnosticsService:
             else {}
         )
 
+        backend_mem = get_process_memory_mb()
+        memory_diagnostics = {
+            "total_ram_gb": ram_total,
+            "available_ram_gb": ram_avail,
+            "memory_load_pct": mem_pct,
+            "backend_memory_mb": backend_mem["rss_mb"],
+            "backend_private_mb": backend_mem["private_mb"],
+            "active_workers": (
+                len(c.orchestrator._bg_threads)
+                if getattr(c, "orchestrator", None) is not None and hasattr(c.orchestrator, "_bg_threads")
+                else 0
+            )
+            + (1 if voice_engine_check["worker_running"] else 0),
+            "active_agents": agents_check["active"],
+            "ram_constrained": ram_constrained,
+        }
+
         return {
             "overall_status": overall,
             "checked_at": checked_at,
@@ -437,6 +455,7 @@ class SelfDiagnosticsService:
             "recent_restarts": self._restart_log[-10:],
             "performance": perf_snap,
             "project_cache": proj_cache_snap,
+            "memory_diagnostics": memory_diagnostics,
             "checks": {
                 "backend": backend_check,
                 "frontend": frontend_check,
@@ -519,8 +538,28 @@ class SelfDiagnosticsService:
             if ollama_eng.unload_model(name):
                 unloaded.append(name)
 
-        self._audit("diagnostics.unload_models", "unloaded", f"models={unloaded}")
-        return {"ok": True, "attempted": targets, "unloaded": unloaded}
+        cleared_cache = 0
+        if getattr(c, "pipeline", None) is not None and hasattr(c.pipeline, "clear_caches"):
+            cleared_cache = int(c.pipeline.clear_caches() or 0)
+        voice_released = 0
+        if getattr(c, "voice_controller", None) is not None and hasattr(
+            c.voice_controller, "release_idle_models"
+        ):
+            voice_released = int(c.voice_controller.release_idle_models(force=True) or 0)
+        gc.collect()
+
+        self._audit(
+            "diagnostics.unload_models",
+            "unloaded",
+            f"models={unloaded} cache_cleared={cleared_cache} voice_released={voice_released}",
+        )
+        return {
+            "ok": True,
+            "attempted": targets,
+            "unloaded": unloaded,
+            "cache_cleared": cleared_cache,
+            "voice_models_released": voice_released,
+        }
 
     def recover(
         self,

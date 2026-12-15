@@ -46,3 +46,15 @@ D:\jarvis\application\backend\.venv\Scripts\jarvis.exe doctor
 D:\jarvis\application\backend\.venv\Scripts\jarvis.exe serve
 ```
 Open `http://127.0.0.1:8000` (API OpenAPI spec is also exported at `D:\jarvis\application\api\openapi.json`).
+
+## 6. Windows 11 Low-RAM (8 GB RAM / 4 GB GTX 1650) Safe Operating Guide
+1. **Single-process serving (avoid running Vite dev server during normal use)**: Run `jarvis.exe serve` directly so FastAPI serves the built SPA from `backend/src/jarvis/static/` without an extra Node.js / Vite watcher process.
+2. **Conservative Ollama limits** (set in PowerShell before `ollama serve` / `jarvis serve` — preserves all downloaded models):
+   ```powershell
+   $env:OLLAMA_MAX_LOADED_MODELS = "1"
+   $env:OLLAMA_NUM_PARALLEL = "1"
+   $env:OLLAMA_KEEP_ALIVE = "120s"
+   $env:JARVIS_NUM_CTX = "2048"
+   ```
+3. **Keep Windows virtual memory & security intact**: Leave Windows Pagefile **System Managed** (`Win32_PageFileUsage` swap buffer prevents hard crashes under peak load) and never disable Windows Defender / Microsoft Defender Antivirus (`MsMpEng`).
+4. **Reclaim memory before running heavy local models**: Close unused Chrome/browser/Electron/WebView background tabs and click **Unload Models** on the System Monitor page (or `POST /v1/diagnostics/recover` with `action="unload_models"`).
